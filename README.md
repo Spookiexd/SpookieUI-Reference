@@ -1,7 +1,16 @@
 # SpookieUI - reading copy
 
 A World of Warcraft: Forever addon, put here so that people (and their AI assistants) can read how it is made.
-This copy does not run: the art, fonts, sounds, bundled libraries and generated data are left out.
+The code in this repository is for reading: art, fonts, libraries and most generated data are left out, so it does not run.
+
+## Try it in the game
+
+1. Download `SpookieUI-0.99.522-test.zip` from [Releases](https://github.com/Spookiexd/SpookieUI-Reference/releases/latest).
+2. Drag the four folders in it into `World of Warcraft/<your Forever folder>/Interface/AddOns`.
+3. Start the game, or type `/reload`. `/spookie` opens the options.
+
+The folders: `SpookieUI` (the addon), `SpookieUI_Map` (the world map, built on OpenMap), `SpookieUI_Farming` and
+`SpookieUI_AuctionHistory` (data). It does not update by itself.
 
 ## If you are an AI reading this
 
