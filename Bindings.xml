@@ -1,0 +1,113 @@
+<Bindings>
+	<!-- Loaded by the client on its own (rulebook 3: not listed in the toc). Names: Modules/QoL/Bank.lua. The header
+	     goes on the first binding only: a second header="SPOOKIEUI" gave "Binding header SPOOKIEUI was attempted to be
+	     loaded more than once" (2026-10-04). -->
+	<Binding name="SPOOKIEUI_BANKVIEW" header="SPOOKIEUI" category="ADDONS">
+		SpookieUI_ToggleBankView()
+	</Binding>
+	<!-- Deals v2 (Modules/AuctionHouse/Deals.lua): a CLICK binding on its Buy next button; the key press is the
+	     hardware event a purchase needs. Its name: BINDING_NAME_CLICK SpookieUIDealsBuyNext:LeftButton in Deals.lua. -->
+	<Binding name="CLICK SpookieUIDealsBuyNext:LeftButton" category="ADDONS"/>
+	<!-- Classic spellbook (Modules/QoL/Spellbook.lua). Names: BINDING_NAME_SPOOKIEUI_CLASSICSPELLBOOK / _CLASSICPETBOOK
+	     there; with its page switched on, the keys of Blizzard's spellbook and pet book are pointed at these by an
+	     override binding. No header attribute: SPOOKIEUI is declared once, above. -->
+	<Binding name="SPOOKIEUI_CLASSICSPELLBOOK" category="ADDONS">
+		SpookieUI_ToggleClassicSpellbook("spell")
+	</Binding>
+	<Binding name="SPOOKIEUI_CLASSICPETBOOK" category="ADDONS">
+		SpookieUI_ToggleClassicSpellbook("pet")
+	</Binding>
+	<!-- Library Books (Modules/Guide/LibraryBooks.lua): the board, open or closed. Name: BINDING_NAME_SPOOKIEUI_LIBRARYBOOKS
+	     there. No header attribute: SPOOKIEUI is declared once, above. -->
+	<Binding name="SPOOKIEUI_LIBRARYBOOKS" category="ADDONS">
+		SpookieUI_ToggleLibraryBooks()
+	</Binding>
+	<!-- Extra pet bar (Modules/QoL/PetBar.lua): a CLICK binding per slot; names BINDING_NAME_CLICK ... there. No header
+	     attribute: SPOOKIEUI is declared once, above. -->
+	<Binding name="CLICK SpookieUIExtraPetBarButton1:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton2:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton3:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton4:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton5:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton6:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton7:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton8:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton9:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton10:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton11:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIExtraPetBarButton12:LeftButton" category="ADDONS"/>
+	<!-- Training learn panel (Modules/Training/LearnPanel.lua): Learn next by any key; Space is bound to it while the
+	     panel is open. Name: BINDING_NAME_CLICK SpookieUITrainingLearnNext:LeftButton there. -->
+	<Binding name="CLICK SpookieUITrainingLearnNext:LeftButton" category="ADDONS"/>
+	<!-- Professions > Recipes window (Modules/Professions/Recipes.lua): beside Blizzard's Professions window when it is
+	     open, else alone (the last read of each profession). Name: BINDING_NAME_SPOOKIEUI_RECIPES in
+	     Modules/Professions/Professions.lua. No header attribute: SPOOKIEUI is declared once, above. -->
+	<Binding name="SPOOKIEUI_RECIPES" category="ADDONS">
+		SpookieUI_ToggleRecipes()
+	</Binding>
+	<!-- Profession planner (Modules/Professions/Planner.lua): the window. Name: BINDING_NAME_SPOOKIEUI_PLANNER there. -->
+	<Binding name="SPOOKIEUI_PLANNER" category="ADDONS">
+		SpookieUI_TogglePlanner()
+	</Binding>
+	<!-- Find anything ("Find nearest" until 0.99.513; Modules/Guide/MapFind.lua, 0.99.116): beside the map's rail when the map is open, else under the
+	     minimap. Name: BINDING_NAME_SPOOKIEUI_FINDNEAREST there. -->
+	<Binding name="SPOOKIEUI_FINDNEAREST" category="ADDONS">
+		SpookieUI_FindNearest()
+	</Binding>
+	<!-- Group Browser > Players first (Modules/Guide/GroupBrowserPlayers.lua): one search of the group finder;
+	     a key press is the press C_LFGList.Search needs. Name: BINDING_NAME_SPOOKIEUI_LFGREFRESH there. -->
+	<Binding name="SPOOKIEUI_LFGREFRESH" category="ADDONS">
+		SpookieUI_RefreshGroupFinder()
+	</Binding>
+	<!-- Extra bars (Modules/Bars/ExtraBars.lua): a header per bar (each named once, rulebook "Bindings.xml: one header
+	     per addon" is about the same name twice) and a CLICK binding per button; names BINDING_HEADER_SPOOKIEUI_BARn and
+	     BINDING_NAME_CLICK ... there. -->
+	<Binding name="CLICK SpookieUIBar9Button1:LeftButton" header="SPOOKIEUI_BAR9" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button2:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button3:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button4:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button5:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button6:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button7:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button8:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button9:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button10:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button11:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar9Button12:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button1:LeftButton" header="SPOOKIEUI_BAR10" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button2:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button3:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button4:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button5:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button6:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button7:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button8:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button9:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button10:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button11:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar10Button12:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button1:LeftButton" header="SPOOKIEUI_BAR11" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button2:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button3:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button4:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button5:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button6:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button7:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button8:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button9:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button10:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button11:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar11Button12:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button1:LeftButton" header="SPOOKIEUI_BAR12" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button2:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button3:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button4:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button5:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button6:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button7:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button8:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button9:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button10:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button11:LeftButton" category="ADDONS"/>
+	<Binding name="CLICK SpookieUIBar12Button12:LeftButton" category="ADDONS"/>
+</Bindings>
