@@ -100,9 +100,37 @@ function FD.Load()
 	end
 	data = pack
 	rawset(_G, "SpookieUI_FarmData", nil)
+	FD.TakeExtra()
 	why = nil
 	return true
 end
+
+-- The hand-kept part (SpookieUI_Farming/Data/Extra.lua; an older folder has none): its loot, items and corrected drop
+-- chances go into the pack, its farms, kill rates and Scarce list are read as FD.Extra().
+local extra = {}
+local scarce = {}
+function FD.TakeExtra()
+	local e = rawget(_G, "SpookieUI_FarmExtra")
+	rawset(_G, "SpookieUI_FarmExtra", nil)
+	extra = type(e) == "table" and e or {}
+	wipe(scarce)
+	for _, id in ipairs(extra.scarce or {}) do scarce[id] = true end
+	data.items, data.other = data.items or {}, data.other or {}
+	for id, packed in pairs(extra.items or {}) do data.items[id] = data.items[id] or packed end
+	for key, packed in pairs(extra.loot or {}) do data.loot[key] = data.loot[key] or packed end
+	for key, copper in pairs(extra.other or {}) do data.other[key] = data.other[key] or copper end
+	-- (the creatures new on Forever, Data/New.lua: names, spots and the places the pack lacks)
+	data.npcs, data.pts = data.npcs or {}, data.pts or {}
+	for id, packed in pairs(extra.npcs or {}) do data.npcs[id] = data.npcs[id] or packed end
+	for key, packed in pairs(extra.pts or {}) do data.pts[key] = data.pts[key] or packed end
+	local have = {}
+	for _, line in ipairs(extra.places and data.places or {}) do have[line:match("^%a,%d+,[^,]*") or ""] = true end
+	for _, line in ipairs(extra.places or {}) do
+		if not have[line:match("^%a,%d+,[^,]*")] then data.places[#data.places + 1] = line end
+	end
+end
+function FD.Extra() return extra end
+function FD.Scarce(itemID) return scarce[itemID] == true end
 
 function FD.Loaded() return data ~= nil end
 -- The pack's table as loaded (nil before): for the window's lists, whoever loaded it first. Shared: read it only.
@@ -189,11 +217,13 @@ end
 -- key) }; up / respawn nil when the pace is not known (a recorded or Wowhead source, no Classic spawn).
 local places
 local OWN_LOOT = { d = "n", s = "s", h = "o", m = "o", p = "o", f = "f" }
-function FD.Places()
+-- (tick: called every 100 lines, a list built over several frames gives the frame back there)
+function FD.Places(tick)
 	if not data then return nil end
 	if places then return places end
-	places = {}
-	for _, line in ipairs(data.places) do
+	local places_ = {}
+	for n, line in ipairs(data.places) do
+		if tick and n % 100 == 0 then tick() end
 		local f = {}
 		for v in (line .. ","):gmatch("([^,]*),") do f[#f + 1] = v end
 		local kind, id = f[1], tonumber(f[2])
@@ -203,9 +233,10 @@ function FD.Places()
 			p.loot = (f[9] and f[9] ~= "") and f[9] or (OWN_LOOT[kind] .. id)
 			local zone = f[3] or ""
 			if zone:sub(1, 1) == "i" then p.instance = tonumber(zone:sub(2)) else p.zone = tonumber(zone) end
-			if p.zone or p.instance then places[#places + 1] = p end
+			if p.zone or p.instance then places_[#places_ + 1] = p end
 		end
 	end
+	places = places_
 	return places
 end
 
@@ -218,11 +249,13 @@ function FD.Loot(key)
 	if hit then return hit end
 	local out = {}
 	local packed = data.loot[key]
+	local fixed = extra.chance and extra.chance[key]
 	if type(packed) == "string" then
 		for entry in packed:gmatch("[^;]+") do
 			local item, chance, count, flags = entry:match("^(%d+),(%d+),?([%d%.]*),?(%a*)$")
 			if item then
-				out[#out + 1] = { item = tonumber(item), chance = tonumber(chance) / 100000, count = tonumber(count) or 1,
+				item = tonumber(item)
+				out[#out + 1] = { item = item, chance = fixed and fixed[item] or tonumber(chance) / 100000, count = tonumber(count) or 1,
 					estimate = flags:find("e", 1, true) ~= nil, conditional = flags:find("c", 1, true) ~= nil, season = flags:match("[SW]") }
 			end
 		end
@@ -283,6 +316,8 @@ end
 -- docs/harness/farming.lua: as after a /reload (nothing loaded yet this session).
 function FD.ForgetSession()
 	data, tried, why, places = nil, false, nil, nil
+	extra = {}
+	wipe(scarce)
 	wipe(rowCache)
 	wipe(npcCache)
 	wipe(lootCache)

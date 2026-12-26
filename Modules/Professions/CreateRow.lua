@@ -1,6 +1,7 @@
 -- Professions > Create row (wave 9 spec section 5, D2): under the Profit line in Blizzard's recipe form, how long Create
--- All takes and whether the bags hold it - "5 in 25 s · room for 9", one craft "3 s · room for 9", short of room
--- "bags hold 4" (orange), and while Create All runs "Crafting 3 of 5 · 12 s left" (+ " · bags full after 4").
+-- All takes and whether the bags hold it - "Crafting time: 25 s for 5 · room for 9", one craft "Crafting time: 3 s ·
+-- room for 9" (0.99.526, report 20261215-001705: "..."), short of room "bags hold 4"
+-- (orange), and while Create All runs "Crafting 3 of 5 · 12 s left" (+ " · bags full after 4").
 --   * The amount is read from Blizzard's CreateMultipleInputBox:GetValue() - read only, never SetValue (D2: the bag
 --     room is a warning, not a cap; the game stops a run itself when the bags are full) - after its OnTextChanged and
 --     its arrows' OnClick (HookScript), and on a recipe selected.
@@ -264,8 +265,8 @@ local DOT = " \194\183 "
 
 -- The text for a state (pure enough for the harness): mode "full" / "time"; amount; cast seconds; room (crafts that
 -- fit, nil = unknown); run (as above, with now).
--- shorter: the run's text without its "bags full after" part (the line must fit beside Track Recipe; CR.Paint picks the
--- longest that fits).
+-- shorter: the run's text without its "bags full after" part, or the time without its words, "5 in 25 s" (the line must
+-- fit beside Track Recipe; CR.Paint picks the longest that fits).
 function CR.Text(mode, amount, cast, room, runState, now, shorter)
 	local orange = P.Hex(P.COLOR.ORANGE)
 	if runState then
@@ -279,8 +280,9 @@ function CR.Text(mode, amount, cast, room, runState, now, shorter)
 	end
 	local parts = {}
 	if cast then
-		if amount > 1 then parts[1] = ("%d in %s"):format(amount, CR.Time(cast * amount))
-		else parts[1] = CR.Time(cast) end
+		local time = CR.Time(cast * math.max(1, amount))
+		if shorter then parts[1] = amount > 1 and ("%d in %s"):format(amount, time) or ("Takes " .. time)
+		else parts[1] = "Crafting time: " .. time .. (amount > 1 and (" for %d"):format(amount) or "") end
 	end
 	if mode == "full" and room then
 		if room < amount then
@@ -302,7 +304,7 @@ function CR.Paint()
 	local amount, cast, room, now = CR.Amount(), CR.CastSeconds(current.spell), mode == "full" and CR.RoomFor(current) or nil, GetTime()
 	strip.create:SetText(CR.Text(mode, amount, cast, room, run, now))
 	local width = Plain(strip.create:GetUnboundedStringWidth(), "number")
-	if run and width and width > CR.LineWidth() then strip.create:SetText(CR.Text(mode, amount, cast, room, run, now, true)) end
+	if width and width > CR.LineWidth() then strip.create:SetText(CR.Text(mode, amount, cast, room, run, now, true)) end
 end
 
 -- The width the Create row has: from the card's left edge to Track Recipe's box (8 apart). 0.99.378: the row lies

@@ -161,7 +161,7 @@ end
 
 local function Button()
 	if button then return button end
-	button = CreateFrame("Button", "SpookieUIChatTargetButton", UIParent, "SecureActionButtonTemplate, TooltipBackdropTemplate")
+	button = ns.Style.SolidPlate(CreateFrame("Button", "SpookieUIChatTargetButton", UIParent, "SecureActionButtonTemplate, TooltipBackdropTemplate"))
 	-- Up AND down: with ActionButtonUseKeyDown on a secure button acts on the press (Modules/Guide/Rares.lua, 2026-10-03)
 	button:RegisterForClicks("AnyUp", "AnyDown")
 	button:SetAttribute("type", "macro")

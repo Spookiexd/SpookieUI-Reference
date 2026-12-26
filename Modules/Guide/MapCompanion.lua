@@ -38,7 +38,7 @@ local Plain = ns.Plain
 
 M.ADDON = "SpookieUI_Map"
 M.OPENMAP = "OpenMap"
-M.VERSION = "1.2.2" -- the SpookieUI_Map this SpookieUI works with (its toc's Version); raise both together
+M.VERSION = "1.4.0" -- the SpookieUI_Map this SpookieUI works with (its toc's Version); raise both together
 M.WHERE = "Map > Map > SpookieUI Map"
 M.stats = { loads = 0, asks = 0 } -- docs/harness/mapcompanion.lua
 
@@ -444,6 +444,15 @@ function M.SetOn(on)
 			OfferReload("Reload for the game's own map.")
 		end
 	end
+end
+
+-- The map window (2026-12-16, MapSurface.lua's one switch): the own view, or the old way with a window that can be moved
+-- and sized. A change takes a reload.
+function M.Movable() return not ns.MapSurface.OwnFrameOn() end
+function M.SetMovable(on)
+	if M.Movable() == (on and true or false) then return end
+	ns.MapSurface.SetOwnFrame(not on)
+	if M.Loaded(M.ADDON) then OfferReload(on and "Reload for a map window you can move." or "Reload for the safe map window.") end
 end
 
 -- What the options row says beside the choice.

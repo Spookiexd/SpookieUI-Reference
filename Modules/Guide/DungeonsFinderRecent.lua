@@ -21,7 +21,7 @@ local Font = A.Font
 local Guard = ns.Guard("dungeon recent runs")
 
 local P = {
-	Y = 80, HEAD_Y = 82, ROWS_Y = 102, KILL_X = 6, KILL_W = 352, DROP_X = 362, DROP_W = 346, ROW_H = 38, ROW_STEP = 41,
+	Y = 80, HEAD_Y = 82, ROWS_Y = 102, KILL_X = 6, KILL_W = 352, DROP_X = 362, DROP_W = 346, WINNER_MIN = 30, WINNER_MAX = 150, ROW_H = 38, ROW_STEP = 41,
 	SCROLL_X = 4, SCROLL_W = 710, SCROLL_H = 416,
 	CARD_X = 4, CARD_Y = 80, CARD_W = 722, CARD_H = 44, BOSSES_Y = 136, BOSS_ROWS_Y = 158, BOSS_W = 352, BOSS_H = 30,
 	BOSS_STEP = 34, BOSS_COL = 360,
@@ -318,12 +318,13 @@ local function DrawRecent(panel, page)
 		page.killRows[i] = row
 		row.kill = kill
 		local boss = Runs().Boss(kill.npc)
-		local display = boss and boss.display
-		if row.display ~= display then
-			row.display = display
+		local display = boss and (boss.display or A.CreatureDisplay(boss.id))
+		if row.display ~= (display or 0) then
+			row.display = display or 0 -- (0: none known - drawn once too, not left an empty ring)
 			row.portrait:SetTexture(nil)
 			if not (display and SetPortraitTextureFromCreatureDisplayID and pcall(SetPortraitTextureFromCreatureDisplayID, row.portrait, display)) then
-				row.portrait:SetTexture(A.UNKNOWN_ICON)
+				-- (no model known: Blizzard's elite mark, as the boss list has it)
+				if not (A.ART.bossMark and A.Set(row.portrait, "bossMark")) then row.portrait:SetTexture(A.UNKNOWN_ICON) end
 			end
 		end
 		row.name:SetText(kill.name or "?")
@@ -383,6 +384,15 @@ local function DrawRecent(panel, page)
 			row.winner:SetText(drop.allPassed and "Passed" or "")
 			A.Color(row.winner, A.GREY)
 		end
+		-- The winner's name whole (report 20261223-171211: "..." in a 66 wide box); the item's two lines
+		-- take what is left (they cut with a tooltip).
+		row.winner:SetWidth(0)
+		local winnerW = math.min(P.WINNER_MAX, math.max(P.WINNER_MIN, math.ceil(row.winner:GetStringWidth() or 0) + 2))
+		row.winner:SetWidth(winnerW)
+		row.winner:ClearAllPoints()
+		row.winner:SetPoint("TOPLEFT", P.DROP_W - 10 - winnerW, -13)
+		row.name:SetWidth(P.DROP_W - 42 - 10 - winnerW - 8)
+		row.line:SetWidth(P.DROP_W - 42 - 10 - winnerW - 8)
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", P.DROP_X - P.SCROLL_X, -((i - 1) * P.ROW_STEP))
 		row.x, row.y = P.DROP_X - P.SCROLL_X, (i - 1) * P.ROW_STEP

@@ -176,6 +176,7 @@ end
 local CORNER_X, CORNER_Y = 6, 4
 
 local function PlaceCoords(panel)
+	if ns.MapSurface and ns.MapSurface.OwnWanted and ns.MapSurface.OwnWanted() then return end -- (unseen under that map: left alone)
 	local container = WorldMapFrame.GetCanvasContainer and WorldMapFrame:GetCanvasContainer()
 	local point, relativeTo, relativePoint = panel:GetPoint(1)
 	if container and point == "BOTTOMLEFT" and relativeTo == container and relativePoint == "BOTTOMLEFT" then

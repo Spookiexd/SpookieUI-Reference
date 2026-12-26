@@ -38,7 +38,7 @@ D.CATEGORIES = {
 	{ key = "units", title = "Unit frames", icon = "units", pages = { "unitFrames", "unitAuras" } },
 	{ key = "bars", title = "Action bars", icon = "bars", pages = { "actionBars", "macros" } },
 	{ key = "nameplates", title = "Nameplates", icon = "nameplates", pages = { "plateGeneral", "whichPlates", "enemyPlates", "friendlyPlates", "totems" } },
-	{ key = "combat", title = "Combat", icon = "combat", pages = { "swing", "casts", "threat", "meter" } },
+	{ key = "combat", title = "Combat", icon = "combat", pages = { "swing", "casts", "threat", "meter", "paladin" } },
 	{ key = "map", title = "Map", icon = "map", pages = { "arrow", "worldMap" } },
 	{ key = "qol", title = "Quality of life", icon = "qol", pages = { "quests", "xpBar", "characterPanel", "bags", "vendors", "auctionHouse", "professions", "screen", "classicSkins" } },
 }
@@ -85,6 +85,8 @@ D.PAGES = {
 		{ title = "Orb", src = "unitFrames", secs = { "Threat orb" }, noSwitch = true, noButtons = true, scene = "threatOrb",
 			footer = "Click the orb to find its setting  ·  Right-click a row to reset it" } } },
 	meter = { key = "meter", title = "Damage meter", tabs = { { src = "damageMeter", secs = "*" } } },
+	-- 2026-12-17: paladins only (others see it greyed, as Hunter pets)
+	paladin = { key = "paladin", title = "Paladin seals", tabs = { { src = "paladinSeal", secs = "*" } } },
 
 	-- Map
 	arrow = { key = "arrow", title = "Arrow and route", tabs = {
@@ -125,7 +127,9 @@ D.PAGES = {
 	dungeons = { key = "dungeons", title = "Dungeons", tabs = {
 		{ title = "Group Finder", src = "dungeons", secs = {}, custom = "dungeons", customHeight = 350,
 			extra = { { src = "dungeonRuns", sec = "Loot rows" }, { src = "dungeonRuns", sec = "Group" }, { src = "dungeonRuns", sec = "Guide me" }, { src = "groupBrowser", sec = "Group Browser" } } },
-		{ title = "In the dungeon", src = "dungeonRuns", secs = { "Inside a dungeon", "World map" } } } },
+		{ title = "In the dungeon", src = "dungeonRuns", secs = { "Inside a dungeon", "World map" } },
+		{ title = "Run window", src = "dungeonWindow", secs = "*" },
+		{ title = "Map window", src = "dungeonMapWindow", secs = "*" } } },
 	forMe = { key = "forMe", title = "For me", tabs = {
 		{ src = "characterPanel", secs = { "Drop alerts" }, noPreview = true,
 			footer = "BiS lists live in For me: its list dropdown and a slot's right-click  ·  Right-click a row for its default" } } },
@@ -143,7 +147,8 @@ D.PAGES = {
 		tabs = { { src = "farming", secs = "*", footer = "Records what you loot, where and how fast, while on" } } },
 	hunterPets = { key = "hunterPets", title = "Hunter pets", tabs = {
 		{ src = "hunterPets", secs = {}, custom = "hunterPets", customHeight = 330, extra = { { src = "hunterPets", switchRow = true, as = "Pet guide", label = "Hunter pet guide" },
-			{ src = "petTooltip", switchRow = true, as = "Beast tooltips" }, { src = "qol", sec = "Growl", as = "Growl prompt" } } } } },
+			{ src = "petTooltip", switchRow = true, as = "Beast tooltips" }, { src = "qol", sec = "Growl", as = "Growl prompt" },
+			{ src = "qol", sec = "Gun sound", as = "Quieter gunshots" } } } } },
 	-- The board opens from its button; already open, it stays open (a click never closes what the player asked for).
 	libraryBooks = { key = "libraryBooks", title = "Library Books and Sleeping Bag", menu = "Books and bag",
 		button = { label = "Open Library Books", tip = "The Library Books board: every book, where it drops, which ones you have.",
@@ -157,7 +162,7 @@ D.PAGES = {
 		tabs = {
 		{ src = "navigation", secs = { "Library Books", "Sleeping Bag" }, noButtons = true,
 			footer = "Right-click a row to reset it  ·  Mouse over a row for details" } } },
-	helpers = { key = "helpers", title = "Helpers", tabs = { { src = "combatHelpers", secs = "*" } } },
+	helpers = { key = "helpers", title = "Helpers", tabs = { { src = "combatHelpers", secs = "*", extra = { { src = "judgementWisdom", sec = "Judgement of Wisdom" } } } } },
 	reminders = { key = "reminders", title = "Reminders", tabs = { { src = "reminders", secs = "*" } } },
 	training = { key = "training", title = "Training", tabs = { { src = "training", secs = "*" } } },
 
@@ -174,7 +179,7 @@ D.PAGES = {
 D.TILE_PAGE_BY_REGISTRY = {
 	["Nameplates"] = "plateGeneral", ["Plate cast bar"] = "enemyPlates", ["Plate auras"] = "enemyPlates", ["Friendly plates and totems"] = "friendlyPlates",
 	["Unit frames"] = "unitFrames", ["Unit frame auras"] = "unitAuras", ["Character frame"] = "characterPanel",
-	["Swing and range"] = "swing", ["Casts and GCD"] = "casts", ["Threat"] = "threat", ["Damage meter"] = "meter", ["Helpers"] = "helpers",
+	["Swing and range"] = "swing", ["Casts and GCD"] = "casts", ["Threat"] = "threat", ["Damage meter"] = "meter", ["Paladin seals"] = "paladin", ["Helpers"] = "helpers",
 	["Action bars"] = "actionBars", ["XP bars"] = "xpBar", ["Bags"] = "bags", ["Ammo"] = "vendors",
 	["Arrow and route"] = "arrow", ["World map"] = "worldMap", ["Rare mobs"] = "worldMap", ["Library Books and Sleeping Bag"] = "libraryBooks",
 	["Dungeons"] = "dungeons", ["For me and BiS"] = "forMe", ["Farming"] = "farming",
@@ -188,8 +193,9 @@ D.TILE_PAGE_BY_ID = {
 	scrapMarks = "vendors", -- same switch as Sell scrap
 	plateHideCritters = "whichPlates", totemIcons = "totems", -- the split Nameplates pages
 	smartMacros = "macros", macroCheck = "macros", -- "Action bars" in the registry: the Macros page of the Action bars category
-	classQuests = "classQuests", hunterPetGuide = "hunterPets", petTooltips = "hunterPets", growlPrompt = "hunterPets", -- "Class and pets" splits in two guides
+	classQuests = "classQuests", hunterPetGuide = "hunterPets", petTooltips = "hunterPets", growlPrompt = "hunterPets", gunSilencer = "hunterPets", -- "Class and pets" splits in two guides
 	classicSpellbook = "classicSkins", -- a Blizzard frame reskinned: Quality of life > Classic skins, not the Training guide
+	addonProfiles = "general", -- Spookie's BigWigs and Capping settings (2026-12-17): its row is on SpookieUI > General
 }
 
 -- Where several tabs of a page share one source module, a tile's tab goes by what it is (model-build.js TILE_TAB):
@@ -256,6 +262,7 @@ D.TEST = {
 		["Changes text"] = { tests = { "threatText" }, text = "the four threat messages rise over your character" },
 		Orb = { tests = { "unitFrames:orb" }, text = "the orb fills and empties on the preview's target frame, with the crest when you pull aggro" } } },
 	meter = { tests = { "damageMeter" }, text = "a stand-in fight in the preview's meter: the totals climb and the timer counts" },
+	paladin = { tests = { "paladinSeal" }, text = "a stand-in fight: the seal's arc drains, copies are stored and the next button calls each press" },
 	-- Task 12: Map and Quality of life. Where the real thing is a Blizzard window (the Character panel, the bags, a
 	-- vendor, the mailbox, the Auction House, the world map, Blizzard's own screen texts) the stand-in is drawn in the
 	-- page's preview strip, or on the minimap for the map's pins, and the text says so: Test mode never opens one.
@@ -286,12 +293,14 @@ D.TEST = {
 	-- Task 12 too (Rulings 5/6): For me's drop alert and Library Books' nearby book (their tests came with this task).
 	forMe = { tests = { "characterPanel:drops" }, text = "a stand-in drop alert with its sound" },
 	libraryBooks = { tests = { "navigation:books" }, text = "a stand-in book nearby: the alert, the tracker and the found-a-book notice" },
-	helpers = { tests = { "combatHelpers" }, text = "the center dot, the combat timer and the cursor ring, out of combat" },
+	helpers = { tests = { "combatHelpers", "judgementWisdom" }, text = "the center dot, the combat timer, the cursor ring and Judgement of Wisdom, out of combat" },
 	reminders = { tests = { "reminders" }, text = "every reminder once, as samples above your character" },
 	-- Task 13: the other guides. The Looking For Group window is Blizzard's: the loot rows are in the page's strip.
 	dungeons = { tabs = {
 		["Group Finder"] = { tests = { "dungeons" }, text = "the guide shows a stand-in dungeon, Shadowfang Keep, with its quests" },
-		["In the dungeon"] = { tests = { "dungeonRuns" }, text = "a stand-in run: the quest tracker on screen, and a quest count climbing in the preview" } } },
+		["In the dungeon"] = { tests = { "dungeonRuns" }, text = "a stand-in run: the quest tracker on screen, and a quest count climbing in the preview" },
+		["Run window"] = { tests = { "dungeonWindow" }, text = "the run window with a stand-in Zul'Farrak run" },
+		["Map window"] = { tests = { "dungeonMapWindow" }, text = "the map window on Blackrock Depths with a stand-in run" } } },
 	hunterPets = { tests = { "petTooltip", "qol:growl" }, text = "a stand-in beast tooltip and the Growl prompt" },
 	training = { tests = { "training" }, text = "the level-up toast with stand-in spells, and the trainer panel when it is on" },
 	-- No Test mode (the model): the overview, Quests, Class quests, SpookieUI's General, Profiles and What's new.

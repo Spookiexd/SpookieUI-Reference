@@ -27,6 +27,9 @@
 --     Stamina and Armor, and what the weights do not know (Attack Power vs Undead, procs); at most six lines.
 --     Not built while Blizzard's comparison shows (Shift held as the tooltip is built, or Always); a link's tooltip,
 --     which the game does not rebuild, keeps it beside Shift's comparisons. Not on an item you wear.
+--   * Over SpookieUI's own windows the comparison follows the key too (0.99.526, report 20261215-071342: "..."): the game only asks again for a tooltip whose owner has
+--     UpdateTooltip (GameTooltip_OnUpdate), as its bag buttons do. While an item's tooltip of ours is up, a key that
+--     turns the comparison on or off builds it again ("The Shift key over our own windows", below).
 --   * Links open above the chat (the dock's tabs; below the chat when the chat sits high): the link's tooltip (items,
 --     quests, spells - every link ItemRefTooltip shows) is placed in a HookScript OnShow (as the tooltip backing does) -
 --     a place clear of the action bars, at the left, so Blizzard's own side rule always puts Shift's comparisons on its
@@ -322,11 +325,70 @@ local function Comparing(tooltip)
 	return false
 end
 
+--------------------------------------------------------------------------------
+-- The Shift key over our own windows
+--------------------------------------------------------------------------------
+
+local ours = setmetatable({}, { __mode = "k" }) -- a tooltip's owner -> it is a SpookieUI frame that nothing refreshes
+local shiftWatch = CreateFrame("Frame")
+local watched, shownComparing -- the owner whose item is up, and whether the comparison stood beside it when it was built
+local hideHooked
+
+local function Ours(owner)
+	if type(owner) ~= "table" then return false end
+	local known = ours[owner]
+	if known == nil then
+		local ok, source = pcall(function() return not owner:IsForbidden() and not owner.UpdateTooltip and owner:GetSourceLocation() end)
+		source = ok and Plain(source, "string") or nil
+		known = source ~= nil and source:find("SpookieUI", 1, true) ~= nil
+		ours[owner] = known
+	end
+	return known
+end
+
+IC.Ours = Ours -- Disenchant.lua: these answer Shift here
+
+local function Unwatch()
+	watched = nil
+	shiftWatch:UnregisterEvent("MODIFIER_STATE_CHANGED")
+end
+
+-- The item's tooltip is being built: the key is listened to while it stands.
+local function Watch(tooltip)
+	local owner = tooltip:GetOwner()
+	if not Ours(owner) then if watched then Unwatch() end return end
+	watched, shownComparing = owner, Comparing(tooltip)
+	if not hideHooked then
+		hideHooked = true
+		GameTooltip:HookScript("OnHide", function() if watched then Unwatch() end end)
+	end
+	shiftWatch:RegisterEvent("MODIFIER_STATE_CHANGED")
+end
+
+-- The pointer on the owner itself: its OnEnter builds the whole tooltip again, with our own lines. Otherwise (the owner
+-- stands in for a smaller part under the pointer) only Blizzard's comparison comes or goes.
+shiftWatch:SetScript("OnEvent", Guard(function()
+	local owner = GameTooltip:IsShown() and GameTooltip:GetOwner() or nil
+	if not watched or owner ~= watched then Unwatch() return end
+	local now = Comparing(GameTooltip)
+	if now == shownComparing then return end
+	shownComparing = now
+	local enter = owner:IsMouseMotionFocus() and owner:GetScript("OnEnter")
+	if enter then enter(owner, true) return end
+	if now then
+		if GameTooltip_ShowCompareItem then GameTooltip_ShowCompareItem(GameTooltip) end
+	elseif TooltipComparisonManager and TooltipComparisonManager.Clear then
+		TooltipComparisonManager:Clear(GameTooltip)
+	end
+end))
+IC.Watched = function() return watched, shiftWatch:IsEventRegistered("MODIFIER_STATE_CHANGED") end -- (the harness)
+
 local function OnItem(tooltip, data)
 	if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
 	if tooltip:IsForbidden() then return end
 	local db = DB()
 	if not (db and db.compare == "shift") or type(data) ~= "table" then return end
+	if tooltip == GameTooltip then Watch(tooltip) end
 	if Comparing(tooltip) then return end
 	local guid, link = Plain(data.guid, "string"), Plain(data.hyperlink, "string")
 	-- an item you wear (the Character frame): it replaces nothing

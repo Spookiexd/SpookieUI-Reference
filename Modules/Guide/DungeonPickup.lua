@@ -271,7 +271,7 @@ local function Arrival(s)
 		if state.said[s.id] and now - state.said[s.id] < SAY_AGAIN and now >= state.said[s.id] then return nil end
 		state.said[s.id] = now
 		local work, picks = Work(s)
-		if s.who and s.who.task then return ((work:gsub("^%l", string.upper))) .. " here" end
+		if s.who and (s.who.task or s.who.unknown) then return ((work:gsub("^%l", string.upper))) .. " here" end
 		local name = s.who and s.who.name or "the quest giver"
 		if picks and AcceptOn() then return ("%s: talk to them to %s (accepted for you)"):format(name, work) end
 		return ("%s: %s"):format(name, work)
@@ -441,6 +441,7 @@ end
 
 local function OnDetail()
 	local want, id = DetailWanted()
+	if G() and G().Trace then G().Trace(("offer %s at %s: %s"):format(tostring(GetQuestID()), tostring(step and step.id), want and "taken" or "not this step's")) end
 	if not want or not Fresh("acc" .. tostring(id or want.norm)) then return end
 	state.waiting = { title = want.title, at = GetTime() }
 	if C_EventUtils.IsEventValid("UI_ERROR_MESSAGE") then events:RegisterEvent("UI_ERROR_MESSAGE") end
@@ -477,19 +478,26 @@ local function CheckAway()
 	end
 end
 
-local LISTENED = { "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL", "QUEST_ACCEPTED", "GOSSIP_CLOSED", "QUEST_FINISHED", "MODIFIER_STATE_CHANGED" }
+local LISTENED = { "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL", "QUEST_ACCEPTED", "GOSSIP_CLOSED", "QUEST_FINISHED", "MODIFIER_STATE_CHANGED", "QUEST_COMPLETE" }
 
 events:SetScript("OnEvent", Guard(function(_, event, a, b)
 	if event == "MODIFIER_STATE_CHANGED" then
 		if (a == "LSHIFT" or a == "RSHIFT") and b == 1 then state.lastShift = GetTime() end
 	elseif event == "GOSSIP_CLOSED" or event == "QUEST_FINISHED" then
+		state.talk.detail = false
 		TalkClosed()
+	elseif event == "QUEST_COMPLETE" then
+		-- 0.99.610 (report 20261223-043853: Strange Pylons turned in, the giver offered Fragments of the Pylons one
+		-- second later and nothing took it): a hand-in page is open, so a detail page that follows it is the giver's own
+		-- offer of the next quest, not a row the player clicked in a list.
+		state.talk.listShown, state.talk.pick = false, nil
 	elseif event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
 		TalkOpened()
 		OnList(event == "GOSSIP_SHOW" and "gossip" or "greeting")
 	elseif event == "QUEST_DETAIL" then
 		TalkOpened()
 		HideHighlights()
+		state.talk.detail = true
 		OnDetail()
 	elseif event == "QUEST_ACCEPTED" then
 		-- (questId on this client, QuestLogDocumentation.lua; (logIndex, questID) on older ones)
@@ -513,15 +521,22 @@ end))
 
 -- s: the plan's step now (nil: no plan); d: its dungeon. The line kept for it ("Picked up X", "Y has no Z") is said
 -- with where to go next.
-function P.Step(s, d)
+-- moved (0.99.610): the same step, its quest's place moved on to the next objective - it is a new place to arrive at.
+function P.Step(s, d, moved)
 	local before = step and step.stopKey
+	local beforeID = step and step.id
 	if not s then
 		step, dungeon, state.reached, state.note, state.waiting = nil, nil, nil, nil, nil
+		state.talk.detail = false
 		events:UnregisterAllEvents()
 		HideHighlights()
 		return
 	end
 	step, dungeon = s, d
+	if moved then
+		state.said[s.id] = nil
+		if state.reached == s.id then state.reached = nil events:UnregisterEvent("PLAYER_STARTED_MOVING") end
+	end
 	local note = state.note
 	state.note = nil
 	if note and GetTime() - note.at < 5 and GetTime() >= note.at then
@@ -535,6 +550,9 @@ function P.Step(s, d)
 	for _, event in ipairs(LISTENED) do
 		if C_EventUtils.IsEventValid(event) then events:RegisterEvent(event) end
 	end
+	-- The giver's offer of the next quest opened before the plan had moved on to it (the turn-in and the offer come
+	-- within a second): the page still open is read again for the new step.
+	if state.talk.detail and s.id ~= beforeID then OnDetail() end
 end
 
 -- docs/harness/guidepickup.lua: the step followed now, and the state kept between events.

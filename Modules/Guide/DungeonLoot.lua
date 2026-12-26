@@ -37,13 +37,14 @@ Loot.State = function() return V end
 -- The instances: the window's dungeons, and the raids (Data/RaidLoot.lua), which the dungeon guide does not list
 --------------------------------------------------------------------------------
 
+-- Only the raids that are open on Forever (report 20261223-170827: "..."): the others' rows in the data are Classic's loot, kept for the day they open.
 local raids -- { key, name, raid = true, size, open, min, max, map }, in the data's order
 function Loot.Raids()
 	if raids then return raids end
 	raids = {}
 	for _, key in ipairs(ns.Data.RaidLootOrder or {}) do
 		local raid = ns.Data.RaidLoot and ns.Data.RaidLoot[key]
-		if raid then
+		if raid and raid.open then
 			raids[#raids + 1] = { key = key, name = raid.name, raid = true, size = raid.size, open = raid.open and true or false,
 				min = raid.level or 60, max = raid.level or 60, map = raid.map, world = key == "world" }
 		end
@@ -317,6 +318,45 @@ function Loot.DropOrder(items)
 	for _, key in ipairs(order) do for _, item in ipairs(byMob[key]) do named[#named + 1] = item end end
 	for _, list in ipairs({ boxes, rest }) do for _, item in ipairs(list) do named[#named + 1] = item end end
 	return named
+end
+
+-- A boss's items in one order (report 20261223-170939: "..." - the data's order was each
+-- source's own): set tokens; gear as the character window reads, head to feet, then neck, cloak, rings and trinkets,
+-- then weapons; last what is no gear (bags, quest items, sacks). Alike: cloth, leather, mail, plate, then the name.
+-- GetItemInfoInstant answers without a load, so the order never moves while names arrive.
+local SLOT_RANK = {
+	INVTYPE_HEAD = 1, INVTYPE_SHOULDER = 2, INVTYPE_CHEST = 3, INVTYPE_ROBE = 3, INVTYPE_WRIST = 4, INVTYPE_HAND = 5,
+	INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_NECK = 9, INVTYPE_CLOAK = 10, INVTYPE_FINGER = 11,
+	INVTYPE_TRINKET = 12, INVTYPE_WEAPONMAINHAND = 13, INVTYPE_WEAPON = 14, INVTYPE_2HWEAPON = 15,
+	INVTYPE_WEAPONOFFHAND = 16, INVTYPE_HOLDABLE = 17, INVTYPE_SHIELD = 18, INVTYPE_RANGED = 19,
+	INVTYPE_RANGEDRIGHT = 19, INVTYPE_THROWN = 20, INVTYPE_RELIC = 21,
+}
+local ARMOR_RANK = { [1] = 1, [2] = 2, [3] = 3, [4] = 4 } -- (item subclass of armor: cloth, leather, mail, plate)
+function Loot.BossOrder(items)
+	local rows = {}
+	for i, item in ipairs(items) do
+		local rank, armor = 90, 9
+		if item.token then
+			rank = 0
+		elseif type(item.id) == "number" and item.id > 0 then
+			local ok, _, _, _, equipLoc, _, classID, subClassID = pcall(C_Item.GetItemInfoInstant, item.id)
+			if ok and type(equipLoc) == "string" and SLOT_RANK[equipLoc] then
+				rank = SLOT_RANK[equipLoc]
+				if classID == 4 then armor = ARMOR_RANK[subClassID or 0] or 9 end
+			end
+		end
+		rows[i] = { item = item, rank = rank, armor = armor, name = item.name or "", at = i }
+	end
+	table.sort(rows, function(a, b)
+		if a.rank ~= b.rank then return a.rank < b.rank end
+		if a.rank >= 90 then return a.at < b.at end -- (what is no gear keeps the data's order)
+		if a.armor ~= b.armor then return a.armor < b.armor end
+		if a.name ~= b.name then return a.name < b.name end
+		return a.at < b.at
+	end)
+	local out = {}
+	for i, row in ipairs(rows) do out[i] = row.item end
+	return out
 end
 
 -- Who drops a trash or shared item, for its cell: the name, and whether others do too.

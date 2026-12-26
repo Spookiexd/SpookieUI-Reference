@@ -270,10 +270,27 @@ function Nav.ForgetZones()
 	wipe(mapContinent)
 end
 
+-- Ground the continent map gives to the neighbouring zone: { continent, north, west, yards, the zone it is }.
+--   The shelf outside Razorfen Downs is the Barrens (the player on it reads The Barrens 48.6, 93.8), but the map answers
+--   Thousand Needles, the ground far below it. Report 20261223-041128: Myriam Moonsinger, some 80 yards from the player,
+--   was routed down the Great Lift. The circle holds the dungeon's door and her, and ends before the cliff.
+local GROUND = { { 1, -4722, -2440, 145, 1413 } }
+function Nav.GroundZone(c, north, west)
+	for _, g in ipairs(GROUND) do
+		if g[1] == c and (north - g[2]) ^ 2 + (west - g[3]) ^ 2 <= g[4] * g[4] then return g[5] end
+	end
+	return nil
+end
+
 -- The zone map a place lies on and where on it: mapID, x, y (0..1), the zone's name; nil when it cannot be placed.
 function Nav.PlaceZone(place)
 	if not place then return nil end
 	local mapID, x, y = place.mapID, place.x, place.y
+	if not mapID and place.wx then
+		mapID = Nav.GroundZone(place.c, place.wx, place.wy)
+		if mapID then x, y = Nav.PlaceOnMap(place, mapID) end
+		if not x then mapID = nil end
+	end
 	if not mapID and place.wx and CONTINENT_MAP[place.c] then
 		local continent = CONTINENT_MAP[place.c]
 		local cx, cy = Nav.PlaceOnMap(place, continent)
@@ -674,9 +691,20 @@ end
 -- (DungeonTracker.lua) marks the quest it was going to with a small arrow instead.
 local RXP = { yielded = false, watched = false, lost = false, LOST_AFTER = 2.5 }
 
+-- 2026-12-22 (the user: "..."): Zygor Guides' arrow as
+-- well - ZGV.Pointer.ArrowFrame, a frame with no name, made when Zygor first points and made again when its skin
+-- changes (its Pointer.lua and Arrows/Arrows.lua, 1.6.37871 Forever).
+function RXP.Frames()
+	local zgv = rawget(_G, "ZGV")
+	local pointer = type(zgv) == "table" and rawget(zgv, "Pointer") or nil
+	return rawget(_G, "RXPG_ARROW"), type(pointer) == "table" and rawget(pointer, "ArrowFrame") or nil
+end
+local function Visible(frame)
+	return type(frame) == "table" and type(frame.IsVisible) == "function" and frame:IsVisible() and true or false
+end
 function RXP.Shown()
-	local rxp = rawget(_G, "RXPG_ARROW")
-	return type(rxp) == "table" and type(rxp.IsVisible) == "function" and rxp:IsVisible() and true or false
+	local rxp, zygor = RXP.Frames()
+	return Visible(rxp) or Visible(zygor)
 end
 
 function RXP.Yield()
@@ -696,13 +724,18 @@ function RXP.Yield()
 	ns.Motion.Run(arrow, "yield", 0.2, 0, function(p) arrow:SetAlpha(from + ((want and 0 or 1) - from) * p) end)
 end
 
+-- (each guide arrow hooked once, a new Zygor frame too; watched once RestedXP's is - the tick looks meanwhile)
+local hooked = setmetatable({}, { __mode = "k" })
 function RXP.Watch()
-	if RXP.watched then return end
-	local rxp = rawget(_G, "RXPG_ARROW")
-	if type(rxp) ~= "table" or type(rxp.HookScript) ~= "function" then return end
-	RXP.watched = true
-	rxp:HookScript("OnShow", Guard(RXP.Yield))
-	rxp:HookScript("OnHide", Guard(RXP.Yield))
+	local rxp, zygor = RXP.Frames()
+	for _, frame in ipairs({ rxp or false, zygor or false }) do
+		if frame and not hooked[frame] and type(frame.HookScript) == "function" then
+			hooked[frame] = true
+			frame:HookScript("OnShow", Guard(RXP.Yield))
+			frame:HookScript("OnHide", Guard(RXP.Yield))
+		end
+	end
+	RXP.watched = rxp ~= nil and hooked[rxp] == true and zygor ~= nil
 end
 
 -- Back to the whole arrow at once (stopped, cleared).
@@ -1300,6 +1333,23 @@ local function CorpsePlace()
 	end
 end
 
+-- Died inside a dungeon or raid: no map outside has the corpse (report 20261222-231943, The Barrow Deeps from
+-- Winterspring), so after the retries the arrow goes to the nearest way in of the instance you were last inside.
+local lastInstance
+local function EntrancePlace()
+	if not lastInstance then return end
+	local best, bestAt
+	local function Try(e)
+		local place = { c = e.c, wx = e.x, wy = e.y, title = CORPSE_TITLE, note = "Inside " .. lastInstance.name, direct = true, corpse = true }
+		local yards = Nav.Measure(place)
+		yards = type(yards) == "number" and yards or math.huge -- no position of yours yet: the first way in
+		if not best or yards < bestAt then best, bestAt = place, yards end
+	end
+	Try(lastInstance.entrance)
+	for _, e in ipairs(lastInstance.more or {}) do Try(e) end
+	return best
+end
+
 local function ArrowToCorpse()
 	if not (target and target.corpse) then beforeDeath = target end
 	local place = CorpsePlace()
@@ -1320,6 +1370,8 @@ local function ArrowToCorpse()
 			Nav.SetTarget(found)
 		elseif corpseTries <= 0 then
 			self:SetScript("OnUpdate", nil)
+			local door = EntrancePlace()
+			if door then Nav.SetTarget(door) return end
 			ns.Print("No corpse position on this map: the arrow to your corpse could not be set.")
 		end
 	end))
@@ -1398,6 +1450,10 @@ end
 
 local deathEvents = CreateFrame("Frame")
 deathEvents:SetScript("OnEvent", Guard(function(_, event)
+	if event == "PLAYER_ENTERING_WORLD" then
+		local inside = ns.Route and ns.Route.InstanceEntrance and ns.Route.InstanceEntrance()
+		if inside then lastInstance = inside elseif not UnitIsGhost("player") then lastInstance = nil end
+	end
 	if UnitIsGhost("player") then
 		if event ~= "PLAYER_UNGHOST" then OnGhost() end
 	elseif event ~= "PLAYER_DEAD" then
@@ -1602,6 +1658,7 @@ ns.RegisterModule(MODULE_ID, {
 		-- 0.99.61: a "!" at every quest giver with a quest you can take now, on zone maps and near you on the minimap
 		-- (Modules/Guide/AvailableQuests.lua); off in a fresh install's setup like every map feature
 		availableQuests = true, availableQuestsMinimap = true,
+		holidayQuests = true, -- 2026-12-16: the holidays' quests among them while a holiday runs (Winter Veil first)
 		-- 0.99.119: givers of quests you could take but for other quests first (Modules/Guide/LockedQuests.lua): the map's
 		-- Show tile and the minimap's own check, both off (docs/mockups/locked-quests/SPEC.md section 6)
 		lockedQuests = false, lockedQuestsMinimap = false,
@@ -1857,9 +1914,10 @@ ns.modules[MODULE_ID].page = {
 		-- own rows write OpenMap's settings, out of combat only. Cut (SPEC "Every setting's home"): Places on the map and
 		-- Spirit healers (their switches stay on the Modules page), Spirit healers on zone / continent maps, the
 		-- "Opens at" choice (the map opens centred on you: the user's decision 5).
-		{ title = "Map", search = "openmap open map seamless stitched zoom caves friends companion folder spookieui_map map size window scale", rows = {
+		{ title = "Map", search = "openmap open map seamless stitched zoom caves friends companion folder spookieui_map map size window scale move movable safe interface action failed", rows = {
 			{ "SpookieUI Map" },
 			{ "With OpenMap installed" },
+			{ "Map window" },
 			{ "Map size" },
 		}, options = {
 			{ label = "SpookieUI Map", type = "choice",
@@ -1876,10 +1934,17 @@ ns.modules[MODULE_ID].page = {
 				enabledIf = function() return ns.MapCompanion and ns.MapCompanion.Installed() or false end,
 				rowShownIf = function() return ns.MapCompanion and ns.MapCompanion.Exists(ns.MapCompanion.OPENMAP) or false end,
 				tip = "Which map is used while the OpenMap addon is installed too; only one of the two can run. Ask: you are asked when both are on." },
+			-- (2026-12-16, MapSurface.lua's one switch: the own view, or the old way)
+			{ label = "Map window", type = "choice",
+				choices = { { value = "safe", label = "Safe" }, { value = "movable", label = "Movable" } },
+				get = function() return (ns.MapCompanion and ns.MapCompanion.Movable()) and "movable" or "safe" end,
+				set = function(value) if ns.MapCompanion then ns.MapCompanion.SetMovable(value == "movable") end end,
+				enabledIf = function() return Nav.MapSettings.Ready() end, hint = "With SpookieUI Map",
+				tip = "Safe: the window stays where the game puts it. Movable: drag and size the window yourself, but the game can say \"Interface action failed\" when the map opens in battlegrounds and dungeons. A change asks for one click to reload the interface." },
 			{ label = "Map size", type = "slider", min = 50, max = 160, step = 5, unit = "%",
 				get = function() return Nav.MapSettings.Percent("windowScale", 100) end,
 				set = function(value) Nav.MapSettings.SetPercent("windowScale", value) end,
-				enabledIf = function() return Nav.MapSettings.Ready() end, hint = "With SpookieUI Map",
+				enabledIf = function() return Nav.MapSettings.Ready() and not Nav.MapSettings.OwnView() end, hint = "With Map window: Movable",
 				tip = "The size of the world map window with SpookieUI Map." },
 		} },
 		{ title = "Look", search = "reveal map fog explored unexplored areas darkness brightness zone level range levels recommended coordinates coords", rows = {
@@ -1992,11 +2057,14 @@ ns.modules[MODULE_ID].page = {
 		} },
 		-- 0.99.61 (Modules/Guide/AvailableQuests.lua, docs/mockups/available-quests.html). With Questie loaded SpookieUI
 		-- steps aside: the row greyed, the note says why. (0.99.116: its minimap row is in the Minimap section.)
-		{ title = "Available quests", search = "available quests quest givers exclamation mark pickup questie npc map", rows = { { "availableQuests" } }, options = {
+		{ title = "Available quests", search = "available quests quest givers exclamation mark pickup questie npc map", rows = { { "availableQuests" }, { "holidayQuests" } }, options = {
 			{ key = "availableQuests", label = "Available quests", type = "check",
 				enabledIf = function() return not (ns.AvailableQuests and ns.AvailableQuests.QuestieLoaded()) end,
 				note = function() if ns.AvailableQuests and ns.AvailableQuests.QuestieLoaded() then return "Another quest addon is on" end end, noteColor = "attention",
 				tip = "A \"!\" at every quest giver whose quest you can take now, on zone and city maps: yellow, gray when far below your level, blue for daily and repeatable quests. Click a giver: guide me." },
+			{ key = "holidayQuests", label = "Holiday quests", type = "check", dependsOn = "availableQuests",
+				enabledIf = function(settings) return (settings or db or {}).availableQuests == true and not (ns.AvailableQuests and ns.AvailableQuests.QuestieLoaded()) end,
+				tip = "Quests of a holiday while it runs, with its small picture at the \"!\". Point at a giver: the holiday and its last day." },
 		} },
 		-- Library Books and, beside it, the Sleeping Bag (wave 10, docs/mockups/wave10.html "5. Options"), after the Minimap
 		-- section (wave 1: the minimap pins, Modules/Guide/MapExtras.lua, the books' and the bag's pins).

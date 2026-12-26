@@ -332,9 +332,21 @@ local function Why(item, spinning)
 	return nil
 end
 
+-- A weapon or a piece of armour (the client's own item class, known without a server answer).
+local WEAPON_CLASS = Enum and Enum.ItemClass and Enum.ItemClass.Weapon or 2
+local ARMOR_CLASS = Enum and Enum.ItemClass and Enum.ItemClass.Armor or 4
+local function Gear(item)
+	local id = item and item.itemID
+	if not id then return false end
+	local ok, _, _, _, _, _, classID = pcall(C_Item.GetItemInfoInstant, id)
+	return ok and (classID == WEAPON_CLASS or classID == ARMOR_CLASS) or false
+end
+ns.AuctionSellGear = Gear -- docs/harness
+
 -- The row's tooltip (ah-sell-v5-hover.png): the name, the plain answer, the chip in words, the lowest and normal
--- price, why it is ticked, Blizzard's sell slot, and one muted line of controls. Blizzard's item tooltip only with
--- Shift held (without SpookieUI's own "Auction House" and "Normal" lines: the row is marked, see AuctionHouse.lua).
+-- price, why it is ticked, Blizzard's sell slot, and one muted line of controls. Blizzard's item tooltip with Shift
+-- held (without SpookieUI's own "Auction House" and "Normal" lines: the row is marked, see AuctionHouse.lua) - and
+-- always for gear (0.99.624, report 20261224-025723 over Sell Gear's Glyphed Boots: "..."): its stats first, then the verdict and the prices as before.
 local function RowTooltip(row)
 	local item = row.item
 	if not item then return end
@@ -343,7 +355,8 @@ local function RowTooltip(row)
 	TipLeft(row)
 	-- A recipe's tooltip carries the whole crafted item and Blizzard's "Equipped" comparison, which covered the list
 	-- (2026-10-03 in game): the full tooltip only with Shift.
-	local full = IsShiftKeyDown()
+	local gear = Gear(item)
+	local full = gear or IsShiftKeyDown()
 	if full then
 		GameTooltip:SetHyperlink(item.link or ("item:" .. item.itemID))
 		GameTooltip:AddLine(" ")
@@ -417,7 +430,7 @@ local function RowTooltip(row)
 	local hints = {}
 	if Clickable(item) and not (spinning or item.rechecking) then hints[#hints + 1] = { "left", "post/skip" } end
 	hints[#hints + 1] = { "right", "Auto/Always/Keep" }
-	if not full then hints[#hints + 1] = { "shift", "item" } end
+	if not full then hints[#hints + 1] = { "shift", "item" } end -- (gear shows its own tooltip already)
 	local hint = ns.Auction.HINT_GREY
 	GameTooltip:AddLine(ns.Auction.HintLine(hints), hint, hint, hint)
 	GameTooltip:Show()
@@ -697,6 +710,7 @@ function UpdateRow(row)
 	row.markSpinner:Hide()
 	local dim = not item.selected and not spinning
 	row.icon:SetTexture(item.icon)
+	if ns.BagMarks then ns.BagMarks.PaintNumber(row, row.icon, 18, item.itemID) end
 	row.icon:SetDesaturated(dim)
 	local shade = dim and 0.5 or 1
 	row.icon:SetVertexColor(shade, shade, shade)
@@ -1671,6 +1685,7 @@ local function BuildQueueList(width, fadeIn)
 			row.tagBox:Hide()
 			row.chipKind = nil
 			row.icon:SetTexture(entry.icon)
+			if ns.BagMarks then ns.BagMarks.PaintNumber(row, row.icon, 18, entry.itemID) end
 			row.icon:SetDesaturated(false)
 			row.icon:SetVertexColor(1, 1, 1)
 			SetName(row, entry, false)

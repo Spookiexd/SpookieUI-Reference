@@ -338,6 +338,9 @@ Nav.AddLayer("rides", "Boats and zeppelins", Guard(Rides), { group = "Places", d
 
 local MM = ns.RaresMinimap
 local PIN = 12
+-- (a mailbox as large as the game's own minimap mailbox: 18 px in the user's picture beside ours at 12 - a picture
+-- 2026-12-22 04:44, report 20261222-043350 "...")
+local MAIL_PIN = 18
 local FAST = 0.1
 
 -- 0.89.3: no module switch; the minimap's spirit healers need the Spirit healers switch too.
@@ -432,7 +435,7 @@ local function PlacePin(spot, x, y)
 		pin.icon:SetTexCoord(0, 1, 0, 1)
 		if spot.kind == "mail" then
 			if HasAtlas(MAIL_ATLAS) then pin.icon:SetAtlas(MAIL_ATLAS) else pin.icon:SetTexture(MAIL_FILE) end
-			pin:SetSize(PIN, PIN)
+			pin:SetSize(MAIL_PIN, MAIL_PIN)
 		else
 			pin.icon:SetTexture(HEALER_FILE)
 			pin:SetSize(PIN, PIN)
@@ -467,6 +470,7 @@ local function Draw(shared)
 	local v = (shared == true and MM.FrameView) and MM.FrameView() or MM.View()
 	if not v then HideAll() return false end
 	Layer()
+	local Tk = ns.MinimapTick if Tk and Tk.Anchor then Tk.Anchor(layer, v, pins) end -- (where these pins are drawn from: the glide, MinimapTick.lua)
 	used = 0
 	local reach = v.yards * 1.42
 	if MinimapOn() then

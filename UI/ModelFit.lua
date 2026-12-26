@@ -326,6 +326,11 @@ local function Frame(model)
 		if ok then
 			model.spookieFitWay, model.spookieFitDistance = "bounds", d
 			Show(model, true)
+			local at = model.spookieFitReleasedAt
+			if at and model.spookieFitReleased == display then
+				model.spookieFitReleasedAt = nil
+				if model.spookieFitReframed then model.spookieFitReframed(model, display, (GetTime and GetTime() or at) - at) end
+			end
 			return "bounds"
 		end
 		Reset(model) -- a half-set custom camera: back to the full-body one
@@ -338,12 +343,15 @@ local function Frame(model)
 	return model.spookieFitWay
 end
 
--- The caller has waited long enough: the model shown now, at the distance it has, and no later fit hides it again. Its
--- bounds still come, for the next time it is shown (not for this one: it would jump).
+-- The caller has waited long enough: the model shown now, at the distance it has, and no later fit hides it again.
+-- Its bounds still come, and frame it then (0.99.617; until then they were kept for the next showing only, "it would
+-- jump" - and Dungeon loot, the one caller, showed every model with the fallback camera: 25 of 25 lines of
+-- dungeons.loadTrace in report 20261223-171050, Cinder a fifth of its box high). model.spookieFitReframed(model,
+-- display, seconds since the release), when set, hears of it.
 function ModelFit.Release(model)
 	local display = DisplayOf(model)
 	if model.spookieFitWay ~= "pending" or not display then return end
-	model.spookieFitReleased, waiting[model] = display, nil
+	model.spookieFitReleased, model.spookieFitReleasedAt = display, GetTime and GetTime() or nil
 	model.spookieFitWay = "fallback"
 	Show(model, true)
 end

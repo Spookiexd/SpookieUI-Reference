@@ -79,12 +79,14 @@ local function CreateMinimapButton()
 			local books, bag = nav.books ~= false and ns.LibraryBooks, nav.sleepingBag ~= false and ns.LibraryBooks -- (each only while on)
 			-- 0.99.192 (the user): Farming's window is in the list too, while the module is on.
 			local farm = (ns.GetDB("farming") or {}).enabled ~= false and ns.FarmWindow
-			if (books or bag or farm) and ns.ContextMenu then
+			local raid = ns.RaidWindow -- (the user's own window, Private/: nil in the friends' package)
+			if (books or bag or farm or raid) and ns.ContextMenu then
 				ns.ContextMenu(button, function(_, root)
 					root:CreateButton("Move mode", function() if ns.MoveMode and ns.MoveMode.Toggle then ns.MoveMode.Toggle() end end)
 					if books then root:CreateButton("|TInterface\\Icons\\INV_Misc_Book_09:14:14|t Library Books", function() ns.LibraryBooks.ShowTab("books") end) end
 					if bag then root:CreateButton("|T133662:14:14|t Sleeping Bag", function() ns.LibraryBooks.ShowTab("bag") end) end
 					if farm then root:CreateButton("|TInterface\\Icons\\INV_Misc_Coin_01:14:14|t Farming", function() ns.FarmWindow.Open() end) end
+					if raid then root:CreateButton("|TInterface\\Icons\\INV_Potion_62:14:14|t Consumables", function() raid.Open() end) end
 				end)
 			elseif ns.MoveMode and ns.MoveMode.Toggle then
 				ns.MoveMode.Toggle()
@@ -292,6 +294,8 @@ local function Refresh(settings)
 	if ns.GameAlerts then ns.GameAlerts.Refresh() end
 	-- General > Errors > Answer help checks (UI/Answer.lua): off registers nothing
 	if ns.Answer then ns.Answer.Refresh(db.answerChecks) end
+	-- General > BigWigs and Capping (UI/AddonProfiles.lua): off runs nothing
+	if ns.AddonProfiles then ns.AddonProfiles.Refresh(db) end
 end
 
 ns.RegisterModule(MODULE_ID, {
@@ -308,10 +312,17 @@ ns.RegisterModule(MODULE_ID, {
 		keybindPoint = false,
 		-- 0.99.110, help check answers (UI/Answer.lua): on in every setup (the user's decision 2026-11-14), so a friend can
 		-- see which version runs and whether SpookieUI had errors, and help
-		answerChecks = true },
+		answerChecks = true,
+		-- 2026-12-17, Spookie's BigWigs and Capping settings (UI/AddonProfiles.lua): on in Spookie's setup and Quality of life
+		addonProfiles = true },
 	-- What a fresh install gets instead: nothing said after an update (UI/WhatsNew.lua); the move mode (UI/MoveMode.lua)
 	-- neither opens with Blizzard's Edit Mode nor snaps (wave 7: a new setting is on in Spookie's setup, off otherwise).
+	-- Spookie's BigWigs and Capping settings are on here too since 0.99.570 (the user 2026-12-19: "..." - a friend's fresh install had Capping unlocked in the middle): SpookieUI's own copies start empty and his
+	-- settings go into a profile of their own, so nothing of the player's is lost. No Migrations.DefaultChanged on
+	-- purpose: players who never set it themselves get it on too.
 	neutral = { afterUpdate = "off", moveInEditMode = false, moveSnap = false, gameAlerts = "blizzard" },
+	-- Quality of life: Spookie's BigWigs and Capping settings are on there too (a new feature comes on, the user 2026-12-09)
+	qolDefaults = { addonProfiles = true },
 	-- What a right-click and Reset go back to where Blizzard has the thing (ns.ResetDefaults): the alerts' own place.
 	blizzard = { gameAlerts = "blizzard" },
 	OnEnable = Refresh,
@@ -378,6 +389,15 @@ ns.modules[MODULE_ID].page = {
 			{ label = "Errors this session", type = "button", text = "Show", tip = "The errors caught this session, as text to copy. /spookie errors does the same.", onClick = function() if ns.ShowErrors then ns.ShowErrors() end end },
 			{ key = "answerChecks", label = "Answer help checks", type = "check",
 				tip = "Your group, guild and friends can see your SpookieUI version, class, level and SpookieUI's own errors this session, so they can help you. Nothing else is shared." },
+		} },
+		-- Spookie's BigWigs and Capping settings (UI/AddonProfiles.lua, 2026-12-17)
+		{ title = "BigWigs and Capping", side = true, search = "boss timers battleground timers raid profile import settings", options = {
+			{ key = "addonProfiles", label = "Spookie's settings", type = "check",
+				tip = "Spookie's own settings for these two addons, in a profile of their own called Spookie. Your own profiles stay as they were. BigWigs asks once before it takes them." },
+			{ label = "Settings again", type = "button", text = "Apply", onClick = function() if ns.AddonProfiles then ns.AddonProfiles.ApplyAgain() end end,
+				enabledIf = function() return ns.AddonProfiles and ns.AddonProfiles.Enabled() or false end,
+				note = function() return ns.AddonProfiles and ns.AddonProfiles.Note() or "" end,
+				tip = "Puts this character on the Spookie profile again, with Spookie's settings as they are now." },
 		} },
 		{ title = "Simulator", options = {
 			{ label = "Gear and talents", type = "button", text = "Export", tip = "This character's gear, talents and professions as text for the WoW Forever sim's Import > Addon. /spookie export does the same.", onClick = function() if ns.SimExport then ns.SimExport.Show() end end },

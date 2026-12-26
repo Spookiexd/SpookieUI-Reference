@@ -234,7 +234,9 @@ ns.Data.ForeverDungeons = {
 				finish = { name = "Archmage Celindra", inside = true, near = "inside the city" }, -- npc 252085
 				needs = { 92458 } },
 			{ title = "Key to the City", id = 93680, min = 30, side = "H", source = "WD,RXP,GG", -- the Grimy Key from the Lordamere Internment Camp
-				start = { name = "Magus Wordeen Voidglare", c = 0, x = -44.7, y = -904.6, z = 57, near = "Tarren Mill, Hillsbrad Foothills" } }, -- [DB] 2410
+				start = { name = "Magus Wordeen Voidglare", c = 0, x = -44.7, y = -904.6, z = 57, near = "Tarren Mill, Hillsbrad Foothills" }, -- [DB] 2410
+				-- handed back to him (the world recorder 2026-12-23: quests[93680].to = n2410; the plan read "turn it in to ?")
+				finish = { name = "Magus Wordeen Voidglare", c = 0, x = -44.7, y = -904.6, z = 57, near = "Tarren Mill, Hillsbrad Foothills" } },
 			{ title = "Blood in the Streets", id = 92434, min = 30, side = "H", source = "WD,RXP,GG",
 				start = { name = "Magus Wordeen Voidglare", c = 0, x = -44.7, y = -904.6, z = 57, near = "Tarren Mill, Hillsbrad Foothills" }, -- [DB] 2410
 				finish = { name = "Image of Archmage Modera", map = 1421, x = 0.684, y = 0.454, near = "outside the sewer entrance" }, -- [WD] npc 269127 pin
@@ -345,7 +347,7 @@ ns.Data.ForeverDungeons = {
 			{ title = "Krol'dok Moulding", id = 94980, min = 38, side = "A", source = "IV,WT,DJ,GG2",
 				start = { kind = "item", id = 267137, name = "Krol'dok Moulding", inside = true, near = "looted inside; it starts the quest" },
 				finish = { name = "Alphonse Dumas", map = 2548, x = 0.644, y = 0.820, near = "Farholde Keep" } },
-			{ title = "Curios of Curiosity", id = 94998, min = 38, side = "A", source = "DJ8,WH", -- the user, 2026-11-29: "lägg den som dom"
+			{ title = "Curios of Curiosity", id = 94998, min = 38, side = "A", source = "DJ8,WH", -- the user, 2026-11-29: "..."
 				start = { name = "Ashe Amberhall", map = 2548, x = 0.666, y = 0.810, near = "Farholde Keep" },
 				finish = { name = "Melanie Sable", map = 2548, x = 0.662, y = 0.832, near = "Farholde Keep" } },
 			{ title = "Key Ingredients", id = 94981, min = 38, side = "A", source = "IV,WT,DJ",

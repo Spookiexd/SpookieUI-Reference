@@ -215,6 +215,8 @@ local function BuildArrow()
 	SendMailFrame:HookScript("OnShow", Guard(function()
 		if not (arrow:IsVisible() and db and db.recipientList) then return end
 		ns.Hook.TipOnce("mailSendTo", {
+			-- (Hook.Tip lays it a strata over the whole mail window: report 20261218-042749, the window's border was drawn
+			-- across the tip's text; still the Send Mail page's child, so it closes with it)
 			parent = SendMailFrame, target = arrow, side = "right",
 			text = "Click for names to send to: your other characters, people you mailed lately, your group, friends and guild.",
 		})

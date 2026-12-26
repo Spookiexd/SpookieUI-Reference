@@ -60,7 +60,6 @@ D.PLACES_X, D.PLACES_W, D.PLACE_H, D.MAX_PLACES = 160, 177, 40, 4
 D.MODEL_FACING = 0.45
 local DOT = " \194\183 "
 local MODEL_OUT, MODEL_IN, MODEL_DELAY, MODEL_SHIFT = 0.12, 0.2, 0.09, 6
-local SLIDE = 0.14
 
 local function EaseIn(t) return t * t * t end
 local function Color(fs, c) fs:SetTextColor(c[1], c[2], c[3]) end
@@ -649,9 +648,9 @@ local function PaintPlaces(plate, places, selected, animate)
 		local from = plate.barY
 		plate.barY = to
 		if animate and from and from ~= to and not L.Calm() then
-			Motion.Run(plate, "bar", SLIDE, 0, function(p)
+			Motion.Hop(plate, "bar", plate.bar, function()
 				plate.bar:ClearAllPoints()
-				plate.bar:SetPoint("TOPLEFT", -4, from + (to - from) * p)
+				plate.bar:SetPoint("TOPLEFT", -4, to)
 			end)
 		else
 			Motion.Stop(plate, "bar")
@@ -718,7 +717,7 @@ local function NewLearnLine(g, i)
 	r.text:SetPoint("TOPLEFT", 0, 0)
 	r.text:SetWidth(D.INNER - 4)
 	r.text:SetJustifyH("LEFT")
-	r.text:SetWordWrap(true) -- never cut (the UI check of report 20261014-050738: "Lotherias · Teldrassil (Allianc...")
+	r.text:SetWordWrap(true) -- never cut (the UI check of report 20261014-050738: "...")
 	r:SetScript("OnClick", Guard(function(self) if g.onChoose then g.onChoose(self.index) end end))
 	r:SetScript("OnEnter", Guard(function(self)
 		local place = self.place
@@ -841,9 +840,9 @@ function D.PaintLearn(d, y, spec, animate)
 		g.barY = to
 		bar:SetHeight(barH + 4)
 		if animate and from and from ~= to and not L.Calm() then
-			Motion.Run(g, "bar", SLIDE, 0, function(p)
+			Motion.Hop(g, "bar", bar, function()
 				bar:ClearAllPoints()
-				bar:SetPoint("TOPLEFT", -4, from + (to - from) * p)
+				bar:SetPoint("TOPLEFT", -4, to)
 			end)
 		else
 			Motion.Stop(g, "bar")

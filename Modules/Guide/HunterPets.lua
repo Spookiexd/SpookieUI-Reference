@@ -279,6 +279,9 @@ end
 -- lowest level.
 local function TameLevel() return UnitLevel("player") end
 
+-- A place to send you to: not one inside a dungeon, not one nobody has seen a spot of.
+local function HasPlace(beast) return not beast.inside and type(beast.spots) == "table" and beast.spots[1] ~= nil end
+
 -- The beast's spawn point nearest to the player, as a place for the arrow, and its distance in yards.
 local function NearestSpot(beast)
 	local best, bestDistance
@@ -569,7 +572,8 @@ end
 
 -- The beast's tooltip: what a hunter weighs when choosing it (the user, 2026-10-03). Blizzard's tooltip with gold
 -- labels and white values; the data's speed, rank, respawn, spawns and patrols come from data-sources/build-pets.js.
--- Clicking is explained by the page footer, so the tooltip has no click hint.
+-- What a click does is in the page's footer (the user, 2026-10-03: no grey Click line here); a beast a click has nothing
+-- to show for says so in its last line.
 local CLASSIFICATION = { "Elite", "Rare Elite", "Boss", "Rare" } -- creature rank 1-4
 local RARE_SILVER = { 0.78, 0.80, 0.86 } -- a rare's name (Blizzard marks rares with a silver dragon; no font colour)
 local FAST_SPEED, SLOW_SPEED = 1.3, 2.0 -- at or under: "fast" in green; at or over: grey (2.0 is every pet's base)
@@ -645,6 +649,14 @@ local function BeastSummary(beast)
 	return ("%s: %s"):format(beast.name, table.concat(parts, ", "))
 end
 
+-- Why a beast has nothing to show on the map; nil for one that has. (Report 20261217-000956: eleven clicks on beasts
+-- without a known spot and no word about why nothing came. Only the page's own footer said it, and the options window
+-- shows its own in that place.)
+local function NoPlaceText(beast)
+	if beast.inside then return "Lives inside a dungeon: no spots on the map" end
+	if not HasPlace(beast) then return "No known spot yet: nothing to show on the map" end
+end
+
 local function BeastTooltip(owner, beast)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
 	-- Name and its classification, Blizzard's way: elites gold, rares silver.
@@ -699,12 +711,20 @@ local function BeastTooltip(owner, beast)
 		TipLine(beast.recorded and "Seen by you: a beast you tamed knew this rank." or "Seen by you: you tamed one.", "info", true)
 	end
 	if Unconfirmed(beast) then TipLine("Unconfirmed: " .. (beast.sourceNote or "one source only"), "muted", true) end
+	local none = NoPlaceText(beast)
+	if none then TipLine(none, "muted") end
 	AddBeastModel(beast, owner)
 	GameTooltip:Show()
 end
 
 local function SetFooter(text)
 	if page then page.footerText:SetText(text) end
+end
+
+-- Why a click gave no arrow: in the page's footer, and in the chat where the options window shows its own instead.
+local function SayNoArrow(text)
+	SetFooter(text)
+	if page and page.foot == 0 then ns.Print("hunter pets: " .. text) end
 end
 
 local function RestFooter()
@@ -1142,6 +1162,8 @@ local function FillDrawer(block)
 			row.seen:SetShown(SeenByYou(beast))
 			if beast.inside then
 				row.distance:SetText(KeyHex("faint") .. "dungeon|r")
+			elseif not HasPlace(beast) then
+				row.distance:SetText(KeyHex("faint") .. "no known spot|r")
 			else
 				row.distance:SetText(Distance(entry.yards))
 			end
@@ -1375,9 +1397,9 @@ local function AcquireLine(view, index)
 		line.beast.cutWithTip = true
 		Column(line.beast, 150, 124)
 		line.level = Style.Text(line, 11, "muted")
-		Column(line.level, 278, 36)
+		Column(line.level, 278, 33)
 		line.zone = Style.Text(line, 11, "muted")
-		Column(line.zone, 316, 112)
+		Column(line.zone, 313, 115) -- ("Darkshore; Ashenvale" needs 113)
 		line.distance = Style.Text(line, 11, "muted")
 		line.distance:SetPoint("RIGHT", -12, 0)
 		line.distance:SetJustifyH("RIGHT")
@@ -1388,11 +1410,13 @@ local function AcquireLine(view, index)
 			self.hover:Show()
 			local ability, rank, target = self.item.ability, self.item.rank, self.target
 			local lines = { RankLine(rank) }
-			-- The beast the line names: the same facts as its own tooltip, in one line (no click hint: the footer says it).
+			-- The beast the line names: the same facts as its own tooltip, in one line.
 			local summary = target and BeastSummary(target)
 			if summary then lines[#lines + 1] = { summary, "text" } elseif target then lines[#lines + 1] = { target.name, "text" } end
 			if target and Unconfirmed(target) then lines[#lines + 1] = ("%s: unconfirmed, %s"):format(target.name, target.sourceNote or "one source only") end
 			if not target and self.teach then lines[#lines + 1] = "Learned: teach it to your pet at Beast Training." end
+			local none = target and NoPlaceText(target)
+			if none then lines[#lines + 1] = none end
 			if SpellTip(self, rank.spellId, lines) then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			GameTooltip:AddLine(("%s (Rank %d)"):format(ability.name, rank.rank), 1, 1, 1)
@@ -1400,6 +1424,7 @@ local function AcquireLine(view, index)
 				TipLine(("%s, %s level %s, %s"):format(target.name, target.family or "", target.level, target.zone), "text", true)
 				if summary then TipLine(summary, "text", true) end
 				if Unconfirmed(target) then TipLine("Unconfirmed: " .. (target.sourceNote or "one source only"), "muted", true) end
+				if none then TipLine(none, "muted") end
 			elseif self.teach then
 				TipLine("Learned: teach it to your pet at Beast Training.", "muted", true)
 			end
@@ -1982,9 +2007,9 @@ PointAt = function(beast, ability, rank, block, row)
 	selectedRank = rank
 	pinnedBeast = not rank and beast or nil
 	ns.Nav.RefreshPins("beasts")
-	if beast.inside or not beast.spots then
-		SetFooter(beast.inside and ("%s%s|r lives inside %s: no arrow"):format(KeyHex("text"), beast.name, ZoneName(beast))
-			or ("%s%s|r has no known spawn point: no arrow"):format(KeyHex("text"), beast.name))
+	if not HasPlace(beast) then
+		SayNoArrow(beast.inside and ("%s%s|r lives inside %s: no arrow"):format(KeyHex("text"), beast.name, ZoneName(beast))
+			or ("%s%s|r has no known spot yet: no arrow"):format(KeyHex("text"), beast.name))
 		Track(beast)
 		return
 	end
@@ -2409,6 +2434,7 @@ ns.Migrations.DefaultChanged("0.88.8", "neutral", MODULE_ID, "enabled", true)
 ns.modules[MODULE_ID].page = {
 	sections = {},
 	noReset = true,
+	footer = "Click a beast for an arrow and its spots on the map  ·  Right-click a row to reset it", -- (the rows are the sections under the lists)
 	overlay = {
 		ShouldShow = function() return true end,
 		Build = Build,
@@ -2507,13 +2533,13 @@ ns.HunterPetsPage = {
 		return button and button:IsShown() and button.beast or nil
 	end,
 	ModelArea = function() return ns.TooltipModel.Area() end, -- the tooltip's model area (UI/TooltipModel.lua), once built
-	BeastNames = function(index) -- the beasts an opened rank lists: { name, seen, text (as drawn) } each
+	BeastNames = function(index) -- the beasts an opened rank lists: { name, seen, text, right (as drawn) } each
 		local block = page and page.view.blocks[index]
 		local names = {}
 		if not (block and block:IsShown()) then return names end
 		for _, row in ipairs(block.beastRows) do
 			if row:IsShown() and row.beast then
-				names[#names + 1] = { name = row.beast.name, seen = row.seen:IsShown(), text = row.name:GetText() }
+				names[#names + 1] = { name = row.beast.name, seen = row.seen:IsShown(), text = row.name:GetText(), right = row.distance:GetText() }
 			end
 		end
 		return names

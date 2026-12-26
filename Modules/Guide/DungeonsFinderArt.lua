@@ -762,8 +762,9 @@ local function RedState(self)
 		t:SetVertexColor(on and 1 or 0.6, on and 1 or 0.6, on and 1 or 0.6, 1)
 	end
 end
-function Art.RedButton(parent, text, width)
-	local height = 22
+-- (height: other than the 22, UI/DarkPanel.lua)
+function Art.RedButton(parent, text, width, height)
+	height = height or 22
 	if not Art.HasAtlas("128-redbutton-left") then
 		local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
 		button:SetSize(width, height)
@@ -982,3 +983,120 @@ function Art.WatchItems(owner, onArrived, delay, failsToo, guard)
 	watch:Attach(owner)
 	return watch
 end
+
+--------------------------------------------------------------------------------
+-- A creature's model id from the client itself
+--------------------------------------------------------------------------------
+
+-- The display id of an npc the data has none for (Forever's own raid bosses: no site lists their models; reports
+-- 20261223-170848 / -170903 / -171156, "the portraits I asked for isn't here"). A model box of our own, 1 x 1 and
+-- unseen, is set to one creature at a time (PlayerModel:SetCreature) and asked what it shows (:GetDisplayInfo) -
+-- at once, when its model has loaded (OnModelLoaded: the id comes with the load, UI/ModelFit.lua's header) and after
+-- DISPLAY_WAIT s at the latest. An answer is kept for the session and the open window drawn again; a creature the
+-- client does not answer for twice is left alone. Art.LearnDisplay: a model of ours that loaded a creature tells
+-- what it shows. Every answer is one line in the plan's trace for the next report.
+-- 0.99.618 (report 20261223-223200, "...", -223236 "all have the same
+-- wrong icon"): a box that held another creature answered with THAT one's display until its own model had loaded -
+-- Elder Tangleclaw took Chillhowl's 141938, twelve of Hyjal's bosses Umbrinoth's 144614 (dungeons.planTrace). So every
+-- creature gets a box of its own, never used again, and only a box that said its model loaded is believed.
+local displayOf, displayTries, displayQueue, displayBox, displayNow, displayToken = {}, {}, {}, nil, nil, nil
+Art.DISPLAY_WAIT = 3
+local function DisplayTrace(text)
+	local Trace = ns.DungeonGuide and ns.DungeonGuide.Trace
+	if Trace then Trace(text) end
+end
+local redrawAsked = false
+local function DisplayRedraw()
+	if redrawAsked or not (C_Timer and C_Timer.After) then return end
+	redrawAsked = true
+	C_Timer.After(0.2, Guard(function()
+		redrawAsked = false
+		local K = ns.DungeonFinderKit
+		local panel = K and K.OpenPanel and K.OpenPanel()
+		if not (panel and panel:IsVisible()) then return end
+		if panel.finder and K.Render then K.Render(panel.finder) elseif K.DrawList then K.DrawList(panel) end
+	end))
+end
+function Art.LearnDisplay(npc, display)
+	if type(npc) ~= "number" or not (ns.IsPlain(display) and type(display) == "number" and display > 0) then return false end
+	if displayOf[npc] == display then return true end
+	displayOf[npc] = display
+	DisplayTrace(("portrait: npc %d shows display %d"):format(npc, display))
+	DisplayRedraw()
+	return true
+end
+local DisplayNext
+local function DisplayRead(final, loaded)
+	local npc, box = displayNow, displayBox
+	if not (npc and box) then return end
+	local ok, display = false, nil
+	if loaded then ok, display = pcall(box.GetDisplayInfo, box) end
+	if ok and Art.LearnDisplay(npc, display) then
+		displayNow, displayToken = nil, nil
+		DisplayNext()
+	elseif final then
+		displayNow, displayToken = nil, nil
+		displayTries[npc] = (displayTries[npc] or 0) + 1
+		if displayTries[npc] >= 2 then
+			displayOf[npc] = false
+			DisplayTrace(("portrait: npc %d gave no display (%s)"):format(npc, tostring(ok and display or "error")))
+		end
+		DisplayNext()
+	end
+end
+DisplayNext = function()
+	if displayNow then return end
+	local npc = table.remove(displayQueue, 1)
+	while npc and displayOf[npc] ~= nil do npc = table.remove(displayQueue, 1) end
+	if not npc then return end
+	-- (a new box for this creature alone; the last one is put away)
+	if displayBox then displayBox:Hide() end
+	local okBox, box = pcall(CreateFrame, "PlayerModel", nil, UIParent)
+	if not (okBox and type(box) == "table" and box.SetCreature and box.GetDisplayInfo) then displayOf[npc] = false return end
+	box:SetSize(1, 1)
+	box:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+	box:SetAlpha(0)
+	if box.EnableMouse then box:EnableMouse(false) end
+	displayBox = box
+	displayNow = npc
+	local token = {}
+	displayToken = token
+	if box.HasScript and box:HasScript("OnModelLoaded") then
+		box:SetScript("OnModelLoaded", Guard(function() if displayNow == npc and displayToken == token then DisplayRead(true, true) end end))
+	end
+	if not pcall(box.SetCreature, box, npc) then DisplayRead(true) return end
+	if displayNow == npc and C_Timer and C_Timer.After then
+		C_Timer.After(Art.DISPLAY_WAIT, Guard(function() if displayNow == npc and displayToken == token then DisplayRead(true) end end))
+	elseif displayNow == npc then
+		DisplayRead(true)
+	end
+end
+function Art.CreatureDisplay(npc)
+	if type(npc) ~= "number" or npc <= 0 then return nil end
+	if displayOf[npc] ~= nil then return displayOf[npc] or nil end
+	if displayBox == nil then
+		local ok, box = pcall(CreateFrame, "PlayerModel", nil, UIParent)
+		displayBox = ok and type(box) == "table" and box or false
+		if displayBox then
+			displayBox:SetSize(1, 1)
+			displayBox:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+			displayBox:SetAlpha(0)
+			if displayBox.EnableMouse then displayBox:EnableMouse(false) end
+		end
+	end
+	local box = displayBox
+	if not (box and box.SetCreature and box.GetDisplayInfo) then
+		displayOf[npc] = false
+		if not displayTries.none then displayTries.none = true DisplayTrace("portrait: this client's model box has no GetDisplayInfo") end
+		return nil
+	end
+	if displayNow ~= npc then
+		local queued = false
+		for _, id in ipairs(displayQueue) do if id == npc then queued = true break end end
+		if not queued then displayQueue[#displayQueue + 1] = npc end
+	end
+	DisplayNext()
+	return displayOf[npc] or nil
+end
+-- docs/harness: the box, to answer as a model that has loaded.
+function Art.CreatureDisplayBox() return displayBox or nil end

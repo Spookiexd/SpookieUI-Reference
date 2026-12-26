@@ -385,7 +385,9 @@ local function Plan(money, force)
 			-- left out of this visit by the drawer's X (0.98.3); an item just put on the list comes back
 			if row and not forced and RD and RD.Dropped and RD.Dropped(row.itemID) then row = false end
 			-- Not sold here: a greyed Guide me row only once it is really short (the reminder's line), not for 19 of 20.
-			if row == nil and (forced or rl.Due(entry, entry.have)) then
+			-- (0.99.624: never for what the character makes - Blinding Powder at a reagent vendor: no vendor has it,
+			-- and its Guide me led to "No vendor known"; Data/Restock.lua made)
+			if row == nil and not entry.made and (forced or rl.Due(entry, entry.have)) then
 				local item = entry.keep or entry.item
 				row = { entry = entry, notHere = true, itemID = item, link = ItemName(item), name = ItemName(item), icon = C_Item.GetItemIconByID(item),
 					have = entry.have, target = entry.target or 0, want = 0, quantity = 0, cost = 0 }
@@ -941,7 +943,7 @@ ns.modules[MODULE_ID].page = {
 			{ key = "restock", label = "Restock", type = "check", tip = "At any vendor that sells what your restock list keeps - its smart rows (ammo, food, drink and reagents for your level, weapon and spells) and the items you added - a drawer beside its window shows what to buy and what it costs. Nothing is bought until you press Buy. Each character has its own lists." },
 			{ key = "restockReminder", label = "Reminder", type = "choice", dependsOn = "restock",
 				choices = { { value = "resting", label = "In town" }, { value = "always", label = "Always" }, { value = "off", label = "Off" } },
-				tip = "\"Restock Solid Shot x1,200\" (several: \"+2 more\") in the alert stack once something on your restock list is below 80 % of what you keep (at a vendor the drawer offers to fill anything below it). In town: while you rest in an inn or a city (zzz at your portrait). Always: any time out of combat. Ammo is left out while Reminders > Low ammunition is on: that row warns for it. Its tooltip lists what is short; a click guides you to a vendor." },
+				tip = "\"Solid Shot x1,200\" (several: \"+2 more\") in the alert stack once something on your restock list is below 80 % of what you keep (at a vendor the drawer offers to fill anything below it). In town: while you rest in an inn or a city (zzz at your portrait). Always: any time out of combat. Ammo is left out while Reminders > Low ammunition is on: that row warns for it. Its tooltip lists what is short; a click guides you to a vendor." },
 			{ label = "Restock list", type = "button", text = "Open", dependsOn = "restock", hint = "Restock is off",
 				-- the active list and its rows (RestockLists.lua): "Default: 3 rows"
 				note = function()

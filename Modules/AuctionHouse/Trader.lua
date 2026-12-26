@@ -103,13 +103,12 @@ end
 -- The seconds the question still holds (the button counts them down).
 local function BuyHold() return buyAsk and math.max(1, math.ceil(BUY_ASK_HOLD - (GetTime() - buyAsk.at) - 0.1)) or BUY_ASK_HOLD end
 local note, noteUntil
--- (0.99.486, layout A of the sketch "Trader: två nya upplägg") the panel under the chart: "mine" (your auctions),
+-- (0.99.486, layout A of the sketch "...") the panel under the chart: "mine" (your auctions),
 -- "sold" (sales heard), "log" (every purchase and sale); how far its list is scrolled
 local tabView, logOffset = "mine", 0
 local LOG_FOOT = 50 -- the numbers under the list
 local LOG_ROW, LOG_TOP, LOG_EACH = 20, 30, 640 -- a log row's height, the first row's y, the width from which "Each" has room
 local hovered       -- the candle under the pointer
-local hoveredMarks  -- your purchases and sales in it: { buy = { n, p }, sell = { n, p } } or nil
 
 local Money = ns.Money
 -- Short: two coin units at most - for sums, averages and what is measured against them. (0.99.507, the user's yes of
@@ -225,7 +224,8 @@ function TR.TipOn(frame, of)
 	frame:SetScript("OnLeave", function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
 end
 
-function TR.Plan(s, under, moved, typed, floor)
+-- limit (0.99.524): how many a pick still takes, the cheapest first (TD.PickLeft); nil: all at or under the price.
+function TR.Plan(s, under, moved, typed, floor, limit)
 	local plan = { price = typed, mine = false, undercut = 0, buy = nil, buyCount = 0, buySum = 0 }
 	if not s then return plan end
 	local base, mine, other = ns.AuctionSellBox.Base(s.rows)
@@ -240,7 +240,7 @@ function TR.Plan(s, under, moved, typed, floor)
 	for _, auction in ipairs(s.mine or {}) do
 		if s.other and auction.unit > s.other then plan.undercut = plan.undercut + 1 end
 	end
-	if under and s.other and s.other <= under and s.cheapest and not s.commodity then
+	if under and limit ~= 0 and s.other and s.other <= under and s.cheapest and not s.commodity then
 		if s.cheapest.auctionID then
 			plan.buy = { id = s.cheapest.auctionID, bid = s.cheapest.bid or s.cheapest.unit, unit = s.other }
 		else
@@ -256,6 +256,7 @@ function TR.Plan(s, under, moved, typed, floor)
 				-- (0.99.497, report 20261212-060545, "...": "9 under it, 76g" over forty cards for 339g)
 				-- a row is every auction alike of one seller: its quantity is how many cards, its bid the price of one
 				local n = math.max(1, Plain(row.quantity, "number") or 1)
+				if limit then n = math.max(0, math.min(n, limit - plan.buyCount)) end
 				plan.buyCount, plan.buySum = plan.buyCount + n, plan.buySum + (Plain(row.bid, "number") or unit) * n
 			end
 		end
@@ -281,26 +282,20 @@ function TR.Theme() return Skin.Name(A.db and A.db.traderTheme) end
 -- Painting
 --------------------------------------------------------------------------------
 
--- A Darkmoon card's number on one of the window's icons, in its deck's colour (0.99.491: the cards' icons are all
--- alike; BagMarks.lua knows the cards). fs: a font string that lies on the icon.
-local function CardMark(fs, itemID)
-	local text, r, g, b
-	if itemID and ns.BagMarks and ns.BagMarks.Card then text, r, g, b = ns.BagMarks.Card(itemID) end
-	fs:SetText(text or "")
-	if text then fs:SetTextColor(r, g, b) end
+-- A Darkmoon card's number on one of the window's icons (0.99.491: the cards' icons are all alike): the bags' badge
+-- (BagMarks.lua, Bags.NewCard), in the icon's size.
+local function NewCard(parent, icon, size)
+	return ns.BagMarks and ns.BagMarks.NewCard and ns.BagMarks.NewCard(parent, icon, size) or CreateFrame("Frame", nil, parent)
+end
+local function CardMark(badge, itemID)
+	if badge.SetCard then badge:SetCard(itemID) end
 end
 
--- "3 at 7g, 3 at 7.68g": what a candle's purchases or sales went for - each price by itself, the cheapest first
--- (0.99.498, report 20261212-060557: "...");
--- more than four prices: how many, and from which price to which.
-local function MarkText(side)
-	local list = side.list or {}
-	if #list <= 1 then return ("%d at %s"):format(side.n, Chart.Short(side.p)) end
-	if #list > 4 then return ("%d at %s to %s"):format(side.n, Chart.Short(list[1].p), Chart.Short(list[#list].p)) end
-	local parts = {}
-	for index, e in ipairs(list) do parts[index] = ("%d at %s"):format(e.n, Chart.Short(e.p)) end
-	return table.concat(parts, ", ")
-end
+-- What a candle's own purchases and sales went for is the chart's card beside the candle since 0.99.625
+-- (TraderChart.lua, "The card": a row a price, how many beside it). The line it was before, over the chart: "you
+-- bought 3 at 7g, 3 at 7.68g" (0.99.498), a range past four prices ("30 at 1.88g to 15.99g", report 20261224-030620:
+-- "..."), then a sum and an average (0.99.624) - the user,
+-- 2026-12-26: "...", and not on one long line.
 
 local function PaintHeader()
 	if not win then return end
@@ -313,14 +308,8 @@ local function PaintHeader()
 		local color = c.c >= c.o and "|cff26a699" or "|cffef5350"
 		win.ohlc:SetText(("%s   O %s   H %s   L %s   C %s%s|r   %s%s listed"):format(Chart.TimeText(c.t, win.chart.seconds),
 			Chart.Short(c.o), Chart.Short(c.h), Chart.Short(c.l), color, Chart.Short(c.c), c.v and (c.v .. " sold   ") or "", tostring(c.q or 0)))
-		-- (0.99.498: your own purchases and sales in the candle under the pointer, on the line below - every price
-		-- is named now, and beside the candle's own numbers that ran in under the legend)
-		local yours = hovered and hoveredMarks or nil
-		win.ohlcYours:SetText((yours and yours.buy and ("|cff59b3ffyou bought " .. MarkText(yours.buy) .. "|r") or "")
-			.. (yours and yours.buy and yours.sell and "   " or "") .. (yours and yours.sell and ("|cffffd100you sold " .. MarkText(yours.sell) .. "|r") or ""))
 	else
 		win.ohlc:SetText("") -- (the chart's own middle says why it is empty)
-		win.ohlcYours:SetText("")
 	end
 	for index, button in ipairs(win.frames) do
 		if index == frameIndex then button:LockHighlight() else button:UnlockHighlight() end
@@ -867,7 +856,8 @@ local function PaintBox()
 	local s = selected and TD.State(selected) or nil
 	local under = selected and TD.Under(selected) or nil
 	local floor = selected and TD.Floor(selected) or nil
-	local plan = TR.Plan(s, under, step, typed, floor)
+	local pickLeft = selected and TD.PickLeft(selected) or nil
+	local plan = TR.Plan(s, under, step, typed, floor, pickLeft)
 	box.plan = plan
 	-- (0.99.501) the facts under the item's name: its lowest listing, how many are listed, how many you have on every
 	-- character, how many sold here in a day (the web data)
@@ -980,7 +970,7 @@ local function PaintBox()
 	local countable = known and not s.commodity
 	local sum = plan.buySum >= 1000000 and math.floor(plan.buySum / 10000 + 0.5) * 10000 or plan.buySum
 	box.buyHint:SetText(asked and ("|cffff7366" .. asked.why .. "|r")
-		or under and countable and (plan.buyCount > 0 and ("%d under it: %s"):format(plan.buyCount, Short(sum)) or "none under it") or "")
+		or under and countable and (plan.buyCount > 0 and (pickLeft and "%d marked: %s" or "%d under it: %s"):format(plan.buyCount, Short(sum)) or "none under it") or "")
 	-- the normal price: what the snipes and a Buy press are measured against (TD.Normal)
 	local normal = selected and TD.Normal(selected) or nil
 	box.normal:SetText(normal and ("Normal " .. Short(normal)) or known and "No price history" or "")
@@ -1060,6 +1050,12 @@ local function PaintBox()
 		end
 	end
 	box.ladderCount:SetText(#lines > #box.ladder and shown > 0 and ("%d-%d of %d%s"):format(before + 1, before + shown, total, s and s.cut and "+" or "") or "")
+	-- (0.99.524) how many of somebody else's stand from the top through each line: what a click on it marks
+	local upto, sofar = {}, 0
+	for _, row in ipairs(lines) do
+		if not row.ghost and not row.own then sofar = sofar + math.max(1, Plain(row.quantity, "number") or 1) end
+		upto[row] = sofar
+	end
 	for index, line in ipairs(box.ladder) do
 		local row = lines[index + first]
 		local unit = row and Plain(row.unit, "number")
@@ -1074,10 +1070,13 @@ local function PaintBox()
 		line.cancel:SetShown(mine ~= nil)
 		line.cancel:SetEnabled(out == nil)
 		-- (0.99.492) a click on the line: Buy under is its price (not for what is sold by the unit: bought on Blizzard's page)
-		line.hit.unit = unit and not ghost and not (s and s.commodity) and unit or nil
+		-- (one of yours with nobody's over it marks nothing: no button)
+		line.hit.unit = unit and not ghost and not (s and s.commodity) and upto[row] > 0 and unit or nil
+		line.hit.count = line.hit.unit and upto[row] or nil
 		line.hit.owner = line.hit.unit and not row.own and Plain(row.owner, "string") or nil
 		line.hit:SetShown(line.hit.unit ~= nil)
 		local takes = unit ~= nil and not ghost and under ~= nil and unit <= under and not row.own
+			and (not pickLeft or upto[row] - math.max(1, Plain(row.quantity, "number") or 1) < pickLeft)
 		line.mark:SetShown(takes)
 		line.band:SetShown(takes)
 		for _, hair in ipairs(line.ghost) do hair:SetShown(ghost) end
@@ -1197,7 +1196,7 @@ function TR.SetView(faction)
 	local to = faction ~= TD.Here() and faction or nil
 	if to == view or (to and not TD.WebHas(to)) then return end
 	Unfocus(true) -- (what is being written belongs to the house stood at)
-	view, hovered, hoveredMarks = to, nil, nil
+	view, hovered = to, nil
 	PaintAll()
 end
 function TR.View() return view end
@@ -1205,7 +1204,7 @@ function TR.View() return view end
 local function Select(itemID)
 	if itemID == selected then return end
 	Unfocus(true) -- (what is being written belongs to the item shown until now)
-	selected, step, typed, confirm, hovered, hoveredMarks = itemID, nil, nil, nil, nil, nil
+	selected, step, typed, confirm, hovered = itemID, nil, nil, nil, nil
 	logOffset = 0 -- (the lists under the chart are the picked item's: from their top)
 	if Scope() == "item" then TL.Clear() end
 	if win and win.box then win.box.ladderOffset = 0 end -- (and its cheapest listings from the cheapest)
@@ -1315,6 +1314,15 @@ local function OutDone(why)
 	if not out then return end
 	TD.Trace(("%s of item %d: %s%s"):format(out.kind, out.itemID, why, out.queued and " (it waited in the client's queue)" or ""))
 	local itemID = out.itemID
+	-- (0.99.524) the bid took one off the pick: one that came to nothing gives it back, the last one bought ends the pick
+	if out.picked then
+		if why ~= "bought" then
+			TD.PickTake(itemID, out.picked, 1)
+		else
+			local left, serial = TD.PickLeft(itemID)
+			if left == 0 and serial == out.picked then TD.SetUnder(itemID, nil) end
+		end
+	end
 	-- a cancel that did not happen: the auction goes back on the list it left at the press
 	if out.pick and why ~= "cancelled" then
 		local s = TD.State(itemID)
@@ -1414,6 +1422,13 @@ local function PlaceBuy(itemID, auctionID, bid, what, unit, cap)
 	local serial = out.serial
 	out.auctionID = auctionID
 	C_AuctionHouse.PlaceBid(auctionID, bid)
+	if cap then -- (the Buy button's, not a snipe's)
+		local left, pick = TD.PickLeft(itemID)
+		if left then
+			out.picked = pick
+			TD.PickTake(itemID, pick, -1)
+		end
+	end
 	-- off the list at once: the next press takes the next cheapest (one the Auction House refuses for another reason
 	-- than "gone" is back with the confirming search)
 	TD.DropSnipe(itemID, auctionID)
@@ -1811,6 +1826,7 @@ local OnEvent = Guard(function(_, event, a, b)
 				local before = TD.State(box.postedItem)
 				if step and box.postedItem == selected and not (before and before.other) then typed, step = box.posted, nil end
 				TD.AddOwn(box.postedItem, box.posted, n)
+				TD.SetPostCount(box.postedItem, 1)
 			end
 			box.posted = nil
 			if out and out.kind == "post" then OutDone("created") end
@@ -1827,6 +1843,7 @@ local OnEvent = Guard(function(_, event, a, b)
 		if box.postedItem then
 			ns.TraderSales.Posted(box.postedItem, box.posted, b)
 			TD.AddOwn(box.postedItem, box.posted, b)
+			TD.SetPostCount(box.postedItem, 1) -- (0.99.609, the user: a count of several goes back to one once it is posted)
 		end
 		box.posted = nil
 		if out and out.kind == "post" then OutDone(("all %d created"):format(b)) end
@@ -2074,8 +2091,7 @@ local function BuildRow(parent, index, width)
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(20, 20)
 	row.icon:SetPoint("LEFT", 6, 0)
-	row.card = row:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	row.card:SetPoint("CENTER", row.icon, "CENTER", 0, 0)
+	row.card = NewCard(row, row.icon, 20)
 	row.name = Skin.Text(row, "GameFontHighlight", "text")
 	row.name:SetPoint("LEFT", 32, 0)
 	row.name:SetWidth(math.max(20, width - 32 - NAME_ROOM))
@@ -2426,8 +2442,7 @@ local function BuildSnipes(parent, width, height, onBuy, onPct, onPick)
 		row.icon = row:CreateTexture(nil, "ARTWORK")
 		row.icon:SetSize(24, 24)
 		row.icon:SetPoint("LEFT", 6, 0)
-		row.card = row:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-		row.card:SetPoint("CENTER", row.icon, "CENTER", 0, 0)
+		row.card = NewCard(row, row.icon, 24)
 		row.name = SText(row, "GameFontHighlight", "text", 38, 3)
 		row.name:SetWidth(rowW - 38 - 70 - 100)
 		row.name:SetWordWrap(false)
@@ -2470,8 +2485,7 @@ local function BuildPanel(parent, width, height)
 	box.icon = box:CreateTexture(nil, "ARTWORK")
 	box.icon:SetSize(26, 26)
 	box.icon:SetPoint("TOPLEFT", PANEL_PAD, -9)
-	box.iconCard = box:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
-	box.iconCard:SetPoint("CENTER", box.icon, "CENTER", 0, 0)
+	box.iconCard = NewCard(box, box.icon, 26)
 	box.itemName = SText(box, "GameFontNormalLarge", "head", PANEL_PAD + 34, 14)
 	box.itemName:SetWidth(inner - 34)
 	box.itemName:SetWordWrap(false)
@@ -2648,24 +2662,38 @@ local function BuildPanel(parent, width, height)
 			line.band:SetColorTexture(r, g, b, 0.22)
 		end)
 		line.band:Hide()
-		-- the line your post would stand on: a hairline over and under it (the sketch's dashed box)
+		-- the line your post would stand on: a hairline over and under it (the sketch's dashed box), and between them a
+		-- gold tint with a bar at its left (0.99.609, the user: "..."; gold as the
+		-- word Post and the chart's line of your price, so it is never taken for the lines Buy would take)
 		line.ghost = {}
+		local tint = box:CreateTexture(nil, "BACKGROUND", nil, 2)
+		tint:SetPoint("TOPLEFT", PANEL_PAD - 6, -ly)
+		tint:SetSize(right - PANEL_PAD + 6, LADDER_STEP)
+		tint:SetColorTexture(1, 0.82, 0, 0.13)
+		tint:Hide()
+		local bar = box:CreateTexture(nil, "ARTWORK")
+		bar:SetPoint("TOPLEFT", PANEL_PAD - 6, -ly)
+		bar:SetSize(3, LADDER_STEP)
+		bar:SetColorTexture(1, 0.82, 0, 1)
+		bar:Hide()
+		line.ghost[3], line.ghost[4] = tint, bar
 		for edge = 1, 2 do
 			local hair = box:CreateTexture(nil, "BORDER")
 			hair:SetPoint("TOPLEFT", PANEL_PAD - 6, -(ly + (edge - 1) * (LADDER_STEP - 1)))
 			hair:SetSize(right - PANEL_PAD + 6, 1)
-			Skin.OnApply(function(t)
-				local r, g, b = Skin.RGBA(t.selBar)
-				hair:SetColorTexture(r, g, b, 0.7)
-			end)
+			hair:SetColorTexture(1, 0.82, 0, 0.6)
 			hair:Hide()
 			line.ghost[edge] = hair
 		end
 		-- (its word says what a click does now: on the line Buy under stands at, the click clears it)
+		-- the last line the pick takes
+		function line.hit:Marked()
+			return self.unit ~= nil and selected ~= nil and TD.Under(selected) == self.unit and TD.PickLeft(selected) == self.count
+		end
 		local function Tip(self)
 			GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-			local set = self.unit ~= nil and selected ~= nil and TD.Under(selected) == self.unit
-			GameTooltip:AddLine(set and "Click: clear Buy under" or "Click: buy up to this price", 1, 1, 1)
+			local n = self.count or 1
+			GameTooltip:AddLine(self:Marked() and "Click: clear the mark" or n == 1 and "Click: mark this one" or ("Click: mark the %d cheapest"):format(n), 1, 1, 1)
 			if self.owner then GameTooltip:AddLine("Right-click: whisper " .. self.owner, 1, 1, 1) end
 			GameTooltip:Show()
 		end
@@ -2679,12 +2707,14 @@ local function BuildPanel(parent, width, height)
 			end
 			-- (0.99.508, report 20261212-174223, "...") the line
 			-- Buy under stands at, clicked again: no Buy under. A clicked one is a pick: the item's while it shows.
-			if TD.Under(selected) == self.unit then
+			if self:Marked() then
 				TD.SetUnder(selected, nil)
-				Say("Buy under cleared", 4)
+				Say("Mark cleared", 4)
 			else
-				TD.SetUnder(selected, self.unit, true)
-				Say("Buy under " .. Money(self.unit) .. ": Buy takes the cheapest, one press each", 8)
+				local n = self.count or 1
+				TD.SetUnder(selected, self.unit, true, n)
+				Say(n == 1 and "1 marked: Buy takes one, at most " .. Money(self.unit)
+					or ("%d marked: Buy takes the cheapest first, one press each"):format(n), 8)
 			end
 			PaintBox()
 			if GameTooltip:IsOwned(self) then Tip(self) end -- (its word is the other one now)
@@ -3163,7 +3193,7 @@ local function BuildWindow()
 	end
 	win.chart = Chart.New(chartPanel, chartW - 2, chartPanelH - CHART_HEAD - 1)
 	win.chart:SetPoint("TOPLEFT", 1, -CHART_HEAD)
-	-- your own purchases and sales in the candle under the pointer: in the chart's top left corner; the legend in its top right
+	-- the legend in the chart's top right corner (and, in a narrow chart, the candle's numbers in its top left)
 	local over = CreateFrame("Frame", nil, win.chart)
 	over:SetAllPoints()
 	over:SetFrameLevel(win.chart:GetFrameLevel() + 20)
@@ -3177,7 +3207,9 @@ local function BuildWindow()
 		win.ohlc:SetWordWrap(true)
 		win.ohlc:SetMaxLines(2)
 	end
-	win.ohlcYours = SText(over, "GameFontHighlightSmall", "text", 8, headRoom and 6 or 46)
+	-- (0.99.625) the card of your own purchases and sales stands under those lines: the legend's alone, or the
+	-- candle's two lines of numbers too
+	win.chart.cardTop = headRoom and 24 or 50
 	local legend = {}
 	local function Key(kind, label)
 		local mark = over:CreateTexture(nil, "OVERLAY")
@@ -3200,8 +3232,8 @@ local function BuildWindow()
 		else mark:SetRotation(0) mark:SetSize(14, 2) mark:SetColorTexture(1, 0.82, 0.25, 0.85) end
 		lx = lx - text:GetStringWidth() - 30
 	end
-	win.chart.onHover = Guard(function(candle, yours)
-		hovered, hoveredMarks = candle, yours
+	win.chart.onHover = Guard(function(candle)
+		hovered = candle
 		PaintHeader()
 	end)
 	-- an item dropped anywhere on the window is watched (the panels take no mouse: the window does)
@@ -3331,7 +3363,7 @@ end
 -- character; it was 1 h again after every /reload).
 function TR.SetFrame(index)
 	if not TD.FRAMES[index] then return end
-	frameIndex, hovered, hoveredMarks = index, nil, nil
+	frameIndex, hovered = index, nil
 	A.Store().traderFrame = TD.FRAMES[index].key
 	PaintChart()
 end

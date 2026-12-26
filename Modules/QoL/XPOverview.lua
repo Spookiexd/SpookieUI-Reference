@@ -1,56 +1,47 @@
--- Quality of life > Experience bars > XP overview (0.99.283; the user, 2026-11-29). Version 2 (0.99.287; the user,
--- 2026-11-30: "..."; mockup
--- https://claude.ai/artifact/Ceec9WJmJaLDp59YLSXxAB). The pointer on the XP bar (or the pet's) for HOVER_WAIT opens
--- one window in the middle of the screen, nothing dimmed. It replaces the side panels (XPInfo.lua) while on.
+-- The leveling window (0.99.623; rebuilt from the sketch docs/mockups/xp-window-v8 the user approved 2026-12-24,
+-- https://claude.ai/artifact/3CfEcfyWXBCmmKFLsjihkw). The pointer on the XP bar (or the pet's) for HOVER_WAIT opens it;
+-- it stays while the pointer is on a bar or on the window, a click on a bar or a drag pins it, a fight closes it.
 --
--- Look: Blizzard's window - ButtonFrameTemplateNoPortrait's metal (NineSliceUtil) over UI-Background-Rock, as
--- XPInfo.lua draws it; the title in the metal's band (your name gold, level and class white); Blizzard's red close
--- button; Blizzard's fonts (GameFontNormal gold labels, GameFontHighlight white numbers); insets in the dark of
--- InsetFrameTemplate. Content, top to bottom:
---   * the level row: your level and the next in round gold rings, the bar between them - your XP purple, rested blue
---     after it, as Blizzard's own bar; "27,060 / 47,400 XP" and "20,340 XP to level 31" under it;
---   * an inset: Earned, Rested, and "Your quest log, all done": what every quest in the log gives when done
---     (XPBar.State ready + open), a gold bar of how much of the next level that covers, and the ready ones' share;
---   * four numbers: XP per hour (last 15 min), Level N in (and with the ready quests turned in), On this level (the
---     level before beside it), Played (this session beside it);
---   * tabs: Time to reach level / Time per level / XP per hour; the chart under them in an inset: the characters'
---     chips (class icon, name, level; a click hides an alt), one smooth line each (Catmull-Rom through the levels,
---     SMOOTH pieces per level, a dark under-stroke, yours thicker with a soft fill under it); pointing at the chart
---     shows a GameTooltip with every character at that level, fastest first;
---   * the pet (hunters whose pet still gains XP): round portrait, name, level, family, its bar, XP per hour, time to
---     its next level, kills to level.
--- Opens with a fade and an 8-unit rise (IN_TIME); goes with a fade and a sink (OUT_TIME) when the pointer has left
--- the bar and the window, or by its X. Esc and a fight close it at once. Shift-click the bar or drag the window keeps
--- it open; a dragged window keeps its place (db.overviewX / overviewY). Nothing runs while it is hidden.
--- Data: SpookieUIDB.levels (XPRate.lua), XPRate's rate and played time, XPBar.State, XPPetBar.Data.
-
+-- Look: the dark panel Farming and the dungeon run window share (UI/DarkPanel.lua: plate, gold corners, banner,
+-- one-pixel lines), 280 wide. Every text is a label or a value (the user: "...").
+-- Top to bottom:
+--   * banner: Level N and its percent; right: Time to level, or - when the completed quests are enough for the level -
+--     With quests and where they put you
+--   * the bar, edge to edge in its slot: your XP, then two lanes - quests on top (Completed orange, Incomplete yellow),
+--     Rested under (blue): neither lane can hide the other
+--   * Completed / Incomplete / Rested: value and percent of the level, in the lane's colour
+--   * XP/hour (the session: its XP over its time, Away left out) / vs average (your last five levels) / With quests
+--   * the graph: XP/hour along ONE line of played time, from level 1 to now. The mouse wheel widens or narrows the
+--     stretch shown, without steps; the right edge is always now. Close up a point is five minutes (XPRate.Points, kept
+--     seven days); as the stretch widens the points are pooled little by little, counted from now backwards, and Away
+--     is left out of the pace at every width. Before the kept points each level is a stretch at its own pace (played
+--     time: Away included - the game keeps nothing else for them). Faint lines mark where a level began.
+--   * the account's other characters: a switch each; a line per character, level by level under your own levels
+--   * Session (its time and XP, and the button that starts it from zero) / Average
+--   * hunters: the pet's level, XP/hour and time to its level
+-- Lines: a Line object with Media/Textures/Line.png, whose long edges fade (docs/tools/make-line-art.py). The chart
+-- before 0.99.623 drew solid colour quads, which step at every angle (the user's picture, 2026-12-24).
+-- Data: XPBar.State, XPRate (session, played, points, level history), XPPetBar.Data.
 local _, ns = ...
 
-local Style, Motion = ns.Style, ns.Motion
 local Guard = ns.Guard("xp overview")
+local Motion = ns.Motion
+local D = ns.DarkPanel
+local C = D.C
 local issecret = issecretvalue or function() return false end
 
 local XO = {}
 ns.XPOverview = XO
 
-local W, PAD = 600, 18
-local IN = W - 2 * PAD
-local TITLE_H = 21
-local CHART_H, CHART_L, CHART_B, CHART_T = 196, 40, 22, 10
-local SMOOTH = 8 -- line pieces per level
-local MIN_PIECE = 3 -- pixels: a shorter piece is merged into the next
+local W, HEAD, PAD = 280, 28, 10
+local GW, GH = W - 2 * PAD, 74
 local HOVER_WAIT, LEAVE_GRACE = 0.15, 0.12
 local IN_TIME, OUT_TIME, RISE = 0.18, 0.14, 8
-local LAYOUT = "ButtonFrameTemplateNoPortrait"
-local ROCK = "Interface\\FrameGeneral\\UI-Background-Rock"
-local STREAKS = "_UI-Frame-TopTileStreaks"
-local RING = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
-local QUEST_ICON = "Interface\\GossipFrame\\ActiveQuestIcon"
-local GOLD = { 1, 0.82, 0 }
-local GREY = { 0.62, 0.62, 0.62 }
-local XP_TOP, XP_BOTTOM = { 0.65, 0.30, 1 }, { 0.29, 0.06, 0.53 }
-local RESTED_TOP, RESTED_BOTTOM = { 0.42, 0.66, 1 }, { 0.18, 0.44, 0.82 }
-local QUEST_TOP, QUEST_BOTTOM = { 1, 0.82, 0.29 }, { 0.78, 0.58, 0.06 }
+local MIN_SPAN, POINT = 1800, 300
+local LINE = "Interface\\AddOns\\SpookieUI\\Media\\Textures\\Line.png"
+local ORANGE, YELLOW, BLUE = { 1, 0.61, 0.10 }, { 1, 0.82, 0.29 }, { 0.29, 0.64, 1 }
+local PURPLE, GOOD, BAD = { 0.77, 0.55, 1 }, { 0.31, 0.84, 0.35 }, { 1, 0.54, 0.24 }
+local DIM = { 0.66, 0.62, 0.54 }
 
 -- XP to the next level, levels 1-59 (Classic).
 local XP_TO_LEVEL = { 400, 900, 1400, 2100, 2800, 3600, 4500, 5400, 6500, 7600, 8800, 10100, 11400, 12900, 14400, 16000,
@@ -59,48 +50,33 @@ local XP_TO_LEVEL = { 400, 900, 1400, 2100, 2800, 3600, 4500, 5400, 6500, 7600, 
 	141200, 147500, 153900, 160400, 167100, 173900, 180800, 187900, 195000, 202300, 209800 }
 
 local panel
--- a fight closes it: listened to only while it is open
-local events = CreateFrame("Frame")
+local events = CreateFrame("Frame") -- a fight closes it: listened to only while it is open
 local wanted, pinned, owner = false, false, nil
 local closing = false
-local mode = "total"
-local altOff = {} -- guid -> true: that alt's line hidden (this session)
 local hooked = {}
+local altOn = {} -- guid -> true: that character's line is on (this session)
+local span, spanTo, yMax = 3600, 3600, 40000
+local Paint, Render
+local sample -- the window simulator's stand-in for the bar's numbers (XO.SetStateForTest)
 
-local function XPRate() return ns.XPRate end
+local function R() return ns.XPRate end
 local function NotSecret(v) if issecret(v) then return nil end return v end
-
-local function Big(n) return XPRate() and XPRate().Big(n) or tostring(n) end
-local function Short(n) return XPRate() and XPRate().Short(n) or tostring(n) end
-local function Span(s) return s and XPRate() and XPRate().Span(s) or "-" end
-
-local function ClassAtlas(class)
-	return type(class) == "string" and ("classicon-" .. class:lower()) or nil
+local function Big(n) return R() and R().Big(n) or tostring(n) end
+local function Span(s) return s and R() and R().Span(s) or "-" end
+-- 31234 -> "31.2k", 950 -> "950"
+local function K(n)
+	n = n or 0
+	if n >= 1000 then return ("%.1fk"):format(n / 1000) end
+	return tostring(math.floor(n + 0.5))
 end
-
-local function SetClassIcon(tex, class)
-	local atlas = ClassAtlas(class)
-	local ok = atlas and pcall(tex.SetAtlas, tex, atlas)
-	if not ok then tex:SetColorTexture(0.2, 0.2, 0.2, 1) end
-end
-
-local function RGB(class) return ns.ClassColor(class, 1, 1, 1) end
-
-local function HasAtlas(name)
-	local info = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name)
-	return info ~= nil and info ~= false
-end
-
-local function ColorCode(c) return ("|cff%02x%02x%02x"):format(c[1] * 255, c[2] * 255, c[3] * 255) end
-local GOLD_HEX, GREY_HEX, WHITE_HEX = ColorCode(GOLD), ColorCode(GREY), "|cffffffff"
+local function MyGUID() return NotSecret(UnitGUID("player")) end
+local function ClassRGB(class) return ns.ClassColor and { ns.ClassColor(class, 1, 1, 1) } or { 1, 1, 1 } end
 
 --------------------------------------------------------------------------------
--- The characters' lines
+-- Data
 --------------------------------------------------------------------------------
 
-local function MyGUID() local g = UnitGUID("player") return NotSecret(g) end
-
--- Every character with a level history: { guid, name, class, me, top, levels = rec }, you first, then the most levels.
+-- Every character with a level history: { guid, name, class, me, top, rec }, you first, then the most levels.
 local function Characters()
 	local out, me = {}, MyGUID()
 	for guid, rec in pairs(type(SpookieUIDB.levels) == "table" and SpookieUIDB.levels or {}) do
@@ -125,149 +101,105 @@ local function Characters()
 end
 
 local function Took(rec, level)
-	local entry = rec[level]
+	local entry = rec and rec[level]
 	local took = type(entry) == "table" and entry.took
 	if type(took) ~= "number" or took <= 0 then return nil end
-	return took
+	return took, type(entry.at) == "number" and entry.at or nil
 end
 
--- A character's value at a level in the chart's mode; nil where it is not known. The lines (0.99.293, the user: "..."): one level alone swings with a turn-in or an idle hour in town, so a line shows the levels
--- around it together (AVG levels each side: their XP over their time, not an average of rates); exact = that level
--- alone (the tooltip).
-local AVG = 2
-local function Value(c, level, exact)
-	local rec = c.rec
-	if mode == "total" then
-		local before = rec[level - 1]
-		return type(before) == "table" and type(before.at) == "number" and before.at / 3600 or nil
-	end
-	if not Took(rec, level) then return nil end
-	local span = exact and 0 or AVG
-	local took, xp, n = 0, 0, 0
-	for l = level - span, level + span do
-		local t, need = Took(rec, l), XP_TO_LEVEL[l]
-		if t and need then took, xp, n = took + t, xp + need, n + 1 end
-	end
-	if n == 0 then return nil end
-	if mode == "per" then return took / n / 3600 end
-	return xp / took * 3600 / 1000 -- thousands of XP per hour
+-- A character's XP per hour on a level (the level's XP over its played time), nil where it is not known.
+local function LevelRate(rec, level)
+	local took = Took(rec, level)
+	local need = XP_TO_LEVEL[level]
+	if not (took and need) then return nil end
+	return need / took * 3600
 end
 
-local function Fmt(v)
-	if not v then return "-" end
-	if mode == "rate" then return ("%.1fk XP / hour"):format(v) end
-	return Span(v * 3600)
+-- Your average: the XP of your last five finished levels over their played time (fewer when fewer are known).
+local function Average(rec, level)
+	local xp, time, n = 0, 0, 0
+	for l = level - 1, math.max(1, level - 5), -1 do
+		local took = Took(rec, l)
+		if took and XP_TO_LEVEL[l] then xp, time, n = xp + XP_TO_LEVEL[l], time + took, n + 1 end
+	end
+	if n == 0 then return nil, 0 end
+	return xp / time * 3600, n
+end
+XO.Average = Average
+
+-- The line of played time: { seg = { { t0, t1, rate, level, took } coarse | { t0, t1, xp, active, away, hole, level, fine } },
+-- T = played now, fineStart = where the kept five-minute points begin, spans = { { t0, t1, level } } your levels }.
+local function Timeline(state, rec)
+	local Rate = R()
+	local total, thisLevel = nil, nil
+	if Rate and Rate.Played then total, thisLevel = Rate.Played() end
+	local level = state.level or 0
+	local seg, spans = {}, {}
+	local lastEnd = 0
+	for l = 1, level - 1 do
+		local took, at = Took(rec, l)
+		if took and at then
+			seg[#seg + 1] = { t0 = at - took, t1 = at, rate = (XP_TO_LEVEL[l] or 0) / took * 3600, level = l, took = took }
+			lastEnd = at
+		end
+	end
+	local T = total or (lastEnd + (thisLevel or 0))
+	local start = total and thisLevel and (total - thisLevel) or lastEnd
+	if T > start + 1 then
+		seg[#seg + 1] = { t0 = start, t1 = T, rate = (state.cur or 0) / (T - start) * 3600, level = level, took = T - start, current = true }
+	end
+	-- the kept points, from the first one to now; a five minutes without a point is a hole
+	local points = Rate and Rate.Points and Rate.Points() or {}
+	local fineStart = T
+	if #points > 0 and total then
+		local byIndex = {}
+		for _, p in ipairs(points) do byIndex[p.index] = p end
+		local first, last = points[1].index, math.floor((T - 1) / POINT)
+		fineStart = first * POINT
+		-- (the coarse stretches end where the points begin)
+		for i = #seg, 1, -1 do
+			if seg[i].t0 >= fineStart then table.remove(seg, i)
+			elseif seg[i].t1 > fineStart then seg[i].t1 = fineStart end
+		end
+		for index = first, last do
+			local p = byIndex[index]
+			local t0, t1 = index * POINT, math.min(T, (index + 1) * POINT)
+			local active = math.max(0, (t1 - t0) - (p and p.away or 0))
+			seg[#seg + 1] = { t0 = t0, t1 = t1, xp = p and p.xp or 0, active = p and active or 0, away = p ~= nil and active < 15,
+				hole = p == nil, level = p and p.level or level, fine = true }
+		end
+	end
+	-- your levels along the line (the others are drawn under them)
+	for _, q in ipairs(seg) do
+		local s = spans[#spans]
+		if s and s.level == q.level and math.abs(s.t1 - q.t0) < 1 then s.t1 = q.t1
+		else spans[#spans + 1] = { t0 = q.t0, t1 = q.t1, level = q.level } end
+	end
+	return { seg = seg, T = T, fineStart = fineStart, spans = spans, level = level }
+end
+
+-- Catmull-Rom through the points, never past a neighbour's value: { { x, y } } with SMOOTH pieces between two points.
+local SMOOTH = 3
+local function Smooth(pts)
+	if #pts < 3 then return pts end
+	local out = { pts[1] }
+	for i = 1, #pts - 1 do
+		local p0, p1, p2, p3 = pts[i - 1] or pts[i], pts[i], pts[i + 1], pts[i + 2] or pts[i + 1]
+		local lo, hi = math.min(p1[2], p2[2]), math.max(p1[2], p2[2])
+		for s = 1, SMOOTH do
+			local t = s / SMOOTH
+			local t2, t3 = t * t, t * t * t
+			local y = 0.5 * ((2 * p1[2]) + (-p0[2] + p2[2]) * t + (2 * p0[2] - 5 * p1[2] + 4 * p2[2] - p3[2]) * t2 + (-p0[2] + 3 * p1[2] - 3 * p2[2] + p3[2]) * t3)
+			out[#out + 1] = { p1[1] + (p2[1] - p1[1]) * t, math.max(lo, math.min(hi, y)) }
+		end
+	end
+	return out
 end
 
 --------------------------------------------------------------------------------
 -- Build
 --------------------------------------------------------------------------------
 
--- A font string in a Blizzard font object, with Style's font as the fallback.
-local function Font(parent, object, size, color, justify)
-	local fs = parent:CreateFontString(nil, "OVERLAY")
-	local obj = rawget(_G, object)
-	if type(obj) == "table" and obj.GetFont then fs:SetFontObject(obj)
-	else fs = Style.Text(parent, size, "text") end
-	if size and obj and obj.GetFont then
-		local file, _, flags = obj:GetFont()
-		if file then fs:SetFont(file, size, flags or "") end
-	end
-	if color then fs:SetTextColor(color[1], color[2], color[3]) end
-	fs:SetJustifyH(justify or "LEFT")
-	fs:SetWordWrap(false)
-	fs:SetShadowColor(0, 0, 0, 1)
-	fs:SetShadowOffset(1, -1)
-	return fs
-end
-local function Label(parent) return Font(parent, "GameFontNormalSmall", 11, GOLD) end
-local function Value16(parent, size) return Font(parent, "GameFontHighlightLarge", size or 16, { 1, 1, 1 }) end
-local function Small(parent, color) return Font(parent, "GameFontHighlightSmall", 11, color or GREY) end
-
-local function Gradient(tex, top, bottom, a)
-	tex:SetTexture("Interface\\Buttons\\WHITE8X8")
-	tex:SetGradient("VERTICAL", CreateColor(bottom[1], bottom[2], bottom[3], a or 1), CreateColor(top[1], top[2], top[3], a or 1))
-end
-
--- The dark of InsetFrameTemplate: a dark fill, a black line inside a worn bronze edge.
-local function Inset(parent)
-	local f = CreateFrame("Frame", nil, parent)
-	local back = f:CreateTexture(nil, "BACKGROUND")
-	back:SetAllPoints()
-	back:SetColorTexture(0.03, 0.027, 0.02, 0.74)
-	local function Edge(p1, p2, x, y, w, h, r, g, b)
-		local t = f:CreateTexture(nil, "BORDER")
-		t:SetColorTexture(r, g, b, 1)
-		t:SetPoint(p1) t:SetPoint(p2)
-		if w then t:SetWidth(w) else t:SetHeight(h) end
-		return t
-	end
-	Edge("TOPLEFT", "TOPRIGHT", 0, 0, nil, 1, 0.24, 0.21, 0.17)
-	Edge("BOTTOMLEFT", "BOTTOMRIGHT", 0, 0, nil, 1, 0.24, 0.21, 0.17)
-	Edge("TOPLEFT", "BOTTOMLEFT", 0, 0, 1, nil, 0.24, 0.21, 0.17)
-	Edge("TOPRIGHT", "BOTTOMRIGHT", 0, 0, 1, nil, 0.24, 0.21, 0.17)
-	return f
-end
-
--- A bar: black edge, a thin bronze line round it, a dark well.
-local function Well(parent, h)
-	local f = CreateFrame("Frame", nil, parent)
-	f:SetHeight(h)
-	local ring = f:CreateTexture(nil, "BACKGROUND", nil, -2)
-	ring:SetPoint("TOPLEFT", -2, 2) ring:SetPoint("BOTTOMRIGHT", 2, -2)
-	ring:SetColorTexture(0.36, 0.30, 0.15, 1)
-	local edge = f:CreateTexture(nil, "BACKGROUND", nil, -1)
-	edge:SetPoint("TOPLEFT", -1, 1) edge:SetPoint("BOTTOMRIGHT", 1, -1)
-	edge:SetColorTexture(0, 0, 0, 1)
-	local well = f:CreateTexture(nil, "BACKGROUND")
-	well:SetAllPoints()
-	well:SetColorTexture(0.043, 0.039, 0.031, 1)
-	return f
-end
-
--- A level in a round gold ring.
-local function Badge(parent, dim)
-	local f = CreateFrame("Frame", nil, parent)
-	f:SetSize(34, 34)
-	local ring = f:CreateTexture(nil, "BACKGROUND", nil, -1)
-	ring:SetTexture(RING) ring:SetAllPoints()
-	if dim then ring:SetVertexColor(0.42, 0.35, 0.17) else ring:SetVertexColor(0.72, 0.58, 0.18) end
-	local inner = f:CreateTexture(nil, "BACKGROUND")
-	inner:SetTexture(RING) inner:SetPoint("TOPLEFT", 2, -2) inner:SetPoint("BOTTOMRIGHT", -2, 2)
-	inner:SetVertexColor(0.11, 0.09, 0.05)
-	f.text = Value16(f, 15)
-	f.text:SetJustifyH("CENTER")
-	f.text:SetPoint("CENTER", 0, 0)
-	if dim then f.text:SetTextColor(0.79, 0.76, 0.68) end
-	return f
-end
-
-local function Tab(parent, label, onClick)
-	local b = CreateFrame("Button", nil, parent)
-	b.back = b:CreateTexture(nil, "BACKGROUND")
-	b.back:SetAllPoints()
-	b.back:SetColorTexture(0.17, 0.13, 0.06, 0.9)
-	b.under = b:CreateTexture(nil, "ARTWORK")
-	b.under:SetPoint("BOTTOMLEFT") b.under:SetPoint("BOTTOMRIGHT") b.under:SetHeight(2)
-	b.under:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
-	b.text = Font(b, "GameFontNormalSmall", 11, GOLD, "CENTER")
-	b.text:SetPoint("CENTER", 0, 1)
-	b.text:SetText(label)
-	b:SetSize(math.ceil(b.text:GetStringWidth() or 60) + 26, 24)
-	b:SetScript("OnClick", onClick)
-	b:SetScript("OnEnter", function(self) if not self.on then self.text:SetTextColor(1, 1, 1) end end)
-	b:SetScript("OnLeave", function(self) if not self.on then self.text:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end end)
-	function b:SetOn(on)
-		self.on = on
-		self.back:SetShown(on) self.under:SetShown(on)
-		if on then self.text:SetTextColor(1, 1, 1) else self.text:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end
-	end
-	return b
-end
-
-local Paint, PaintChart, Readout
-
--- Where the window stands: dragged once (the user, 2026-11-30: "..."), it stays there.
 local function Spot()
 	local db = ns.GetDB("xpBar") or {}
 	return tonumber(db.overviewX) or 0, tonumber(db.overviewY) or 60
@@ -279,37 +211,140 @@ local function Place(rise)
 	panel:SetPoint("CENTER", UIParent, "CENTER", x, y - (rise or 0))
 end
 
-local function Chrome()
-	panel.rock = panel:CreateTexture(nil, "BACKGROUND", nil, -6)
-	panel.rock:SetPoint("TOPLEFT", 2, -TITLE_H)
-	panel.rock:SetPoint("BOTTOMRIGHT", -2, 2)
-	if panel.rock:SetTexture(ROCK, "REPEAT", "REPEAT") ~= false then
-		if panel.rock.SetHorizTile then panel.rock:SetHorizTile(true) end
-		if panel.rock.SetVertTile then panel.rock:SetVertTile(true) end
+-- The window's tooltip: a title and label / value rows, beside the window (never over what it explains).
+local function Tip(title, rows, sum)
+	GameTooltip:SetOwner(panel, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	local room = (UIParent:GetRight() or 0) - (panel:GetRight() or 0)
+	if room > 240 then GameTooltip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 10, 0) else GameTooltip:SetPoint("TOPRIGHT", panel, "TOPLEFT", -10, 0) end
+	GameTooltip:SetText(title, C.gold[1], C.gold[2], C.gold[3])
+	for _, row in ipairs(rows or {}) do GameTooltip:AddDoubleLine(row[1], row[2], DIM[1], DIM[2], DIM[3], 1, 1, 1) end
+	if sum then GameTooltip:AddDoubleLine(sum[1], sum[2], C.gold[1], C.gold[2], C.gold[3], 1, 1, 1) end
+	GameTooltip:Show()
+end
+local function TipOff() if panel and GameTooltip:IsOwned(panel) then GameTooltip:Hide() end end
+
+-- A part to point at: its tooltip is built when the pointer comes (tip: a function giving title, rows, sum).
+local function Hot(parent, tip)
+	local f = CreateFrame("Frame", nil, parent)
+	f:EnableMouse(true)
+	f.hi = D.Tex(f, "HIGHLIGHT", 0, C.hover, 0.10)
+	f.hi:SetAllPoints()
+	f:SetScript("OnEnter", Guard(function() local t, rows, sum = tip() if t then Tip(t, rows, sum) end end))
+	f:SetScript("OnLeave", TipOff)
+	return f
+end
+
+-- A label over a value (the three-in-a-row cells).
+local function Cell(parent, x, width, size, tip)
+	local c = Hot(parent, tip)
+	c:SetSize(width, size + 15)
+	c:SetPoint("TOPLEFT", x, 0)
+	c.key = D.Tex(c, "ARTWORK")
+	c.key:SetSize(7, 7)
+	c.key:SetPoint("TOPLEFT", 0, -3)
+	c.key:Hide()
+	c.k = D.Shadowed(D.Font(c, 10, C.soft))
+	c.k:SetPoint("TOPLEFT", 0, 0)
+	c.v = D.Shadowed(D.Font(c, size, C.white))
+	c.v:SetPoint("TOPLEFT", 0, -14)
+	c.s = D.Shadowed(D.Font(c, 11, DIM))
+	c.s:SetPoint("BOTTOMLEFT", c.v, "BOTTOMRIGHT", 4, 1)
+	function c:Key(color)
+		self.key:SetColorTexture(color[1], color[2], color[3], 1)
+		self.key:Show()
+		self.k:SetPoint("TOPLEFT", 12, 0)
+	end
+	return c
+end
+
+local function Rule(parent)
+	local t = D.Tex(parent, "BORDER", 0, C.line2)
+	t:SetHeight(1)
+	return t
+end
+
+-- One part of the bar: an atlas fill cut to a..b of the bar's width and v0..v1 of its height.
+local function Part(tex, atlas, a, b, v0, v1, width, height)
+	local XPBar = ns.XPBar
+	local info = XPBar and XPBar.AtlasInfo and XPBar.AtlasInfo(atlas)
+	a, b = math.max(0, a), math.min(1, b)
+	if b <= a then tex:Hide() return end
+	if info and info.file then
+		tex:SetTexture(info.file)
+		local l, r, t, bt = info.l, info.r, info.t, info.b
+		tex:SetTexCoord(l + (r - l) * a, l + (r - l) * b, t + (bt - t) * v0, t + (bt - t) * v1)
 	else
-		panel.rock:SetColorTexture(0.09, 0.08, 0.07, 1)
+		tex:SetColorTexture(1, 1, 1, 1)
 	end
-	if HasAtlas(STREAKS) then
-		local streaks = panel:CreateTexture(nil, "BACKGROUND", nil, -5)
-		streaks:SetAtlas(STREAKS, true)
-		streaks:SetPoint("TOPLEFT", 6, -TITLE_H)
-		streaks:SetPoint("TOPRIGHT", -2, -TITLE_H)
+	tex:ClearAllPoints()
+	tex:SetPoint("TOPLEFT", width * a, -height * v0)
+	tex:SetSize(math.max(0.5, width * (b - a)), height * (v1 - v0))
+	tex:Show()
+end
+
+local function Pool(make)
+	local list, used = {}, 0
+	return {
+		Get = function()
+			used = used + 1
+			if not list[used] then list[used] = make() end
+			list[used]:Show()
+			return list[used]
+		end,
+		Done = function() for i = used + 1, #list do list[i]:Hide() end used = 0 end,
+		list = list,
+	}
+end
+
+local function BuildGraph(body)
+	local g = CreateFrame("Frame", nil, body)
+	g:SetSize(GW, GH)
+	g:EnableMouse(true)
+	g:EnableMouseWheel(true)
+	g.axis = D.Tex(g, "BORDER", 0, C.edge)
+	g.axis:SetPoint("BOTTOMLEFT", 0, -1)
+	g.axis:SetPoint("BOTTOMRIGHT", 0, -1)
+	g.axis:SetHeight(1)
+	g.avg = D.Tex(g, "ARTWORK", 1, C.corner, 0.9)
+	g.avg:SetHeight(1)
+	g.top = D.Shadowed(D.Font(g, 10, DIM))
+	g.top:SetPoint("TOPLEFT", 0, 0)
+	g.none = D.Shadowed(D.Font(g, 11, DIM))
+	g.none:SetPoint("CENTER")
+	g.none:SetText("No history yet")
+	g.guide = D.Tex(g, "OVERLAY", 2, C.corner, 0.75)
+	g.guide:SetWidth(1)
+	g.guide:Hide()
+	g.dot = g:CreateTexture(nil, "OVERLAY", nil, 3)
+	g.dot:SetTexture("Interface\\AddOns\\SpookieUI\\Media\\Textures\\Disc64.png")
+	g.dot:SetSize(7, 7)
+	g.dot:Hide()
+	g.fills = Pool(function() return g:CreateTexture(nil, "BACKGROUND", nil, 1) end)
+	g.marks = Pool(function() local t = D.Tex(g, "BACKGROUND", 2, C.corner, 0.16) t:SetWidth(1) return t end)
+	local function NewLine(sub, color, alpha)
+		return function()
+			local l = g:CreateLine(nil, "ARTWORK", nil, sub)
+			l:SetTexture(LINE)
+			if color then l:SetVertexColor(color[1], color[2], color[3], alpha or 1) end
+			return l
+		end
 	end
-	panel.layoutType = LAYOUT
-	local layout = NineSliceUtil and NineSliceUtil.GetLayout and NineSliceUtil.GetLayout(LAYOUT)
-	if layout and NineSliceUtil.ApplyLayout and pcall(NineSliceUtil.ApplyLayout, panel, layout) then
-		panel.NineSlice = panel
-	else
-		local band = panel:CreateTexture(nil, "BACKGROUND", nil, -4)
-		band:SetPoint("TOPLEFT") band:SetPoint("TOPRIGHT") band:SetHeight(TITLE_H)
-		band:SetColorTexture(0.05, 0.045, 0.04, 1)
-	end
+	g.under = Pool(NewLine(2, { 0, 0, 0 }, 0.55))
+	g.mine = Pool(NewLine(4, PURPLE))
+	g.others = Pool(NewLine(3))
+	g.words = Pool(function() local fs = D.Shadowed(D.Font(g, 10, DIM)) fs:SetJustifyH("CENTER") return fs end)
+	g:SetScript("OnMouseWheel", Guard(function(_, delta)
+		if not g.tl then return end
+		spanTo = math.max(MIN_SPAN, math.min(math.max(MIN_SPAN, g.tl.T), spanTo * math.exp(-delta * 0.16)))
+	end))
+	g:SetScript("OnLeave", function() g.guide:Hide() g.dot:Hide() g.probe = nil TipOff() end)
+	return g
 end
 
 local function Build()
 	panel = CreateFrame("Frame", "SpookieUIXPOverview", UIParent)
-	panel:SetWidth(W)
-	panel:SetHeight(600)
+	panel:SetSize(W, 360)
 	panel:SetFrameStrata("HIGH")
 	panel:SetToplevel(true)
 	panel:SetClampedToScreen(true)
@@ -337,174 +372,167 @@ local function Build()
 		Place()
 	end))
 	panel:Hide()
-	Chrome()
-	-- everything over the metal (its pieces are OVERLAY on the window)
+	D.Shadow(panel)
+	D.Plate(panel, C.bg)
+	D.Corners(panel)
+
+	-- banner
+	local head = CreateFrame("Frame", nil, panel)
+	head:SetPoint("TOPLEFT")
+	head:SetPoint("TOPRIGHT")
+	head:SetHeight(HEAD)
+	head.bg = D.Tex(head, "BACKGROUND")
+	head.bg:SetAllPoints()
+	D.Gradient(head.bg, "HORIZONTAL", { 40 / 255, 30 / 255, 18 / 255, 0.96 }, { 58 / 255, 42 / 255, 24 / 255, 0.9 })
+	head.line = D.Tex(head, "BORDER", 0, D.Rgb("#8d6f3a"))
+	head.line:SetPoint("BOTTOMLEFT")
+	head.line:SetPoint("BOTTOMRIGHT")
+	head.line:SetHeight(1)
+	panel.level = D.Shadowed(D.Font(head, 14, C.gold))
+	panel.level:SetPoint("LEFT", PAD, 0)
+	panel.pct = D.Shadowed(D.Font(head, 14, C.white))
+	panel.pct:SetPoint("LEFT", panel.level, "RIGHT", 8, 0)
+	panel.close = D.IconButton(head, "Close", 18)
+	panel.close:SetPoint("RIGHT", -5, 0)
+	panel.close:SetScript("OnClick", function() XO.Close(true) end)
+	local right = Hot(head, function() return panel.rightTip and panel.rightTip() end)
+	right:SetPoint("RIGHT", panel.close, "LEFT", -4, 0)
+	right:SetHeight(20)
+	panel.rightValue = D.Shadowed(D.Font(right, 13, C.gold))
+	panel.rightValue:SetPoint("RIGHT", -2, 0)
+	panel.rightPct = D.Shadowed(D.Font(right, 13, C.white))
+	panel.rightPct:SetPoint("RIGHT", -2, 0)
+	panel.rightLabel = D.Shadowed(D.Font(right, 11, C.soft))
+	panel.rightKey = D.Tex(right, "ARTWORK", 0, ORANGE)
+	panel.rightKey:SetSize(7, 7)
+	panel.right = right
+
 	local body = CreateFrame("Frame", nil, panel)
-	body:SetAllPoints()
-	body:SetFrameLevel(panel:GetFrameLevel() + 5)
+	body:SetPoint("TOPLEFT", 0, -HEAD)
+	body:SetPoint("BOTTOMRIGHT")
 	panel.body = body
 
-	panel.title = Font(body, "GameFontNormal", 12, GOLD, "CENTER")
-	panel.title:SetPoint("TOP", 0, -5)
-	panel.title:SetWidth(W - 80)
-	panel.close = CreateFrame("Button", nil, body, "UIPanelCloseButton")
-	panel.close:SetPoint("TOPRIGHT", 1, 0)
-	panel.close:SetScript("OnClick", function() XO.Close(true) end)
-
-	-- the level row
-	local y = TITLE_H + 12
-	panel.now, panel.next = Badge(body), Badge(body, true)
-	panel.now:SetPoint("TOPLEFT", PAD, -y)
-	panel.next:SetPoint("TOPRIGHT", -PAD, -y)
-	local track = Well(body, 18)
-	track:SetPoint("LEFT", panel.now, "RIGHT", 10, 0)
-	track:SetPoint("RIGHT", panel.next, "LEFT", -10, 0)
-	panel.fill = track:CreateTexture(nil, "ARTWORK")
-	Gradient(panel.fill, XP_TOP, XP_BOTTOM)
-	panel.fill:SetPoint("TOPLEFT") panel.fill:SetPoint("BOTTOMLEFT")
-	panel.rested = track:CreateTexture(nil, "ARTWORK")
-	Gradient(panel.rested, RESTED_TOP, RESTED_BOTTOM)
-	panel.ticks = {}
-	for i = 1, 19 do
-		local t = track:CreateTexture(nil, "ARTWORK", nil, 2)
-		t:SetColorTexture(0, 0, 0, 0.45)
+	-- the bar in its slot: a black line, the gold-brown edge, nothing between them and the fills
+	local slot = CreateFrame("Frame", nil, body)
+	slot:SetPoint("TOPLEFT", PAD, -9)
+	slot:SetSize(GW, 16)
+	local outer = D.Tex(slot, "BACKGROUND", -2, C.edge) outer:SetPoint("TOPLEFT", -2, 2) outer:SetPoint("BOTTOMRIGHT", 2, -2)
+	local inner = D.Tex(slot, "BACKGROUND", -1, { 0, 0, 0 }) inner:SetPoint("TOPLEFT", -1, 1) inner:SetPoint("BOTTOMRIGHT", 1, -1)
+	slot.bg = D.Tex(slot, "BACKGROUND", 0, D.Rgb("#0b0907")) slot.bg:SetAllPoints()
+	slot.xp, slot.done, slot.open, slot.rest = slot:CreateTexture(nil, "ARTWORK", nil, 1), slot:CreateTexture(nil, "ARTWORK", nil, 1), slot:CreateTexture(nil, "ARTWORK", nil, 1), slot:CreateTexture(nil, "ARTWORK", nil, 1)
+	slot.split = D.Tex(slot, "ARTWORK", 2, { 0, 0, 0 })
+	slot.split:SetHeight(1)
+	slot.ticks = {}
+	for i = 1, 9 do
+		local t = D.Tex(slot, "ARTWORK", 3, { 0, 0, 0 }, 0.55)
 		t:SetWidth(1)
-		panel.ticks[i] = t
+		t:SetPoint("TOPLEFT", math.floor(GW * i / 10), 0)
+		t:SetPoint("BOTTOMLEFT", math.floor(GW * i / 10), 0)
+		slot.ticks[i] = t
 	end
-	panel.pct = Font(track, "GameFontHighlightSmall", 11, { 1, 1, 1 }, "CENTER")
-	panel.pct:SetPoint("CENTER", 0, 0)
-	panel.track = track
-	y = y + 34 + 4
-	panel.have = Small(body)
-	panel.have:SetPoint("TOPLEFT", PAD + 44, -y)
-	panel.left = Small(body)
-	panel.left:SetJustifyH("RIGHT")
-	panel.left:SetPoint("TOPRIGHT", -PAD - 44, -y)
-	y = y + 14 + 10
+	panel.slot = slot
+	slot.hotXP = Hot(slot, function() return panel.tips and panel.tips.xp() end)
+	slot.hotDone = Hot(slot, function() return panel.tips and panel.tips.done() end)
+	slot.hotOpen = Hot(slot, function() return panel.tips and panel.tips.open() end)
+	slot.hotRest = Hot(slot, function() return panel.tips and panel.tips.rest() end)
 
-	-- Earned, Rested, the quest log
-	local legend = Inset(body)
-	legend:SetPoint("TOPLEFT", PAD, -y)
-	legend:SetSize(IN, 72)
-	local colW = math.floor(IN / 4)
-	local function Cell(x, w, swatch)
-		local c = CreateFrame("Frame", nil, legend)
-		c:SetPoint("TOPLEFT", x, 0) c:SetSize(w, 72)
-		c.sw = c:CreateTexture(nil, "ARTWORK")
-		c.sw:SetSize(10, 10) c.sw:SetPoint("TOPLEFT", 10, -9)
-		if swatch then Gradient(c.sw, swatch[1], swatch[2]) end
-		c.k = Label(c) c.k:SetPoint("TOPLEFT", 26, -8)
-		c.v = Value16(c) c.v:SetPoint("TOPLEFT", 10, -24)
-		c.s = Small(c) c.s:SetPoint("TOPLEFT", 10, -45)
-		if x > 0 then
-			local sep = c:CreateTexture(nil, "BORDER")
-			sep:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.12)
-			sep:SetPoint("TOPLEFT", 0, -8) sep:SetPoint("BOTTOMLEFT", 0, 8) sep:SetWidth(1)
+	-- Completed / Incomplete / Rested
+	local q3 = CreateFrame("Frame", nil, body)
+	q3:SetPoint("TOPLEFT", PAD, -(9 + 16 + 8))
+	q3:SetSize(GW, 32)
+	local third = GW / 3
+	panel.done = Cell(q3, 0, third - 8, 13, function() return panel.tips.done() end) panel.done:Key(ORANGE) panel.done.k:SetText("Completed")
+	panel.open = Cell(q3, third + 1, third - 8, 13, function() return panel.tips.open() end) panel.open:Key(YELLOW) panel.open.k:SetText("Incomplete")
+	panel.rest = Cell(q3, 2 * third + 2, third - 8, 13, function() return panel.tips.rest() end) panel.rest:Key(BLUE) panel.rest.k:SetText("Rested")
+	panel.q3 = q3
+	local r1 = Rule(body) r1:SetPoint("TOPLEFT", 0, -(9 + 16 + 8 + 32 + 5)) r1:SetPoint("TOPRIGHT", 0, -(9 + 16 + 8 + 32 + 5))
+
+	-- XP/hour / vs average / With quests
+	local n3 = CreateFrame("Frame", nil, body)
+	n3:SetPoint("TOPLEFT", PAD, -(70 + 7))
+	n3:SetSize(GW, 35)
+	panel.rate = Cell(n3, 0, third - 8, 16, function() return panel.tips.rate() end) panel.rate.k:SetText("XP/hour")
+	panel.vs = Cell(n3, third + 1, third - 8, 16, function() return panel.tips.vs() end) panel.vs.k:SetText("vs average")
+	panel.withq = Cell(n3, 2 * third + 2, third - 8, 16, function() return panel.tips.withq() end)
+	panel.withq.v:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+	for i = 1, 2 do
+		for _, parent in ipairs({ q3, n3 }) do
+			local sep = D.Tex(parent, "BORDER", 0, C.line)
+			sep:SetWidth(1)
+			sep:SetPoint("TOPLEFT", i * third - 8 + (i - 1), 0)
+			sep:SetPoint("BOTTOMLEFT", i * third - 8 + (i - 1), 0)
 		end
-		return c
 	end
-	panel.earned = Cell(0, colW, { XP_TOP, XP_BOTTOM })
-	panel.restCell = Cell(colW, colW, { RESTED_TOP, RESTED_BOTTOM })
-	local q = Cell(colW * 2, IN - colW * 2)
-	q.sw:SetTexture(QUEST_ICON) q.sw:SetSize(14, 14) q.sw:SetPoint("TOPLEFT", 8, -7)
-	q.v:ClearAllPoints() q.v:SetPoint("TOPLEFT", 10, -22)
-	q.from = Small(q) q.from:SetPoint("BOTTOMLEFT", q.v, "BOTTOMRIGHT", 6, 1)
-	q.bar = Well(q, 6)
-	q.bar:SetPoint("TOPLEFT", 10, -42) q.bar:SetPoint("TOPRIGHT", -10, -42)
-	q.fill = q.bar:CreateTexture(nil, "ARTWORK")
-	Gradient(q.fill, QUEST_TOP, QUEST_BOTTOM)
-	q.fill:SetPoint("TOPLEFT") q.fill:SetPoint("BOTTOMLEFT")
-	q.s:ClearAllPoints() q.s:SetPoint("TOPLEFT", 10, -51)
-	q.ready = Small(q, GOLD) q.ready:SetPoint("TOPLEFT", 10, -62)
-	q.ready:SetFont((q.ready:GetFont()), 10, "")
-	q.s:SetFont((q.s:GetFont()), 10, "")
-	panel.quests = q
-	y = y + 72 + 6
+	local r2 = Rule(body) r2:SetPoint("TOPLEFT", 0, -(77 + 35 + 5)) r2:SetPoint("TOPRIGHT", 0, -(77 + 35 + 5))
 
-	-- the rule
-	local rule = body:CreateTexture(nil, "ARTWORK")
-	if HasAtlas("shop-list-rule") then rule:SetAtlas("shop-list-rule") rule:SetHeight(8)
-	else rule:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.25) rule:SetHeight(1) end
-	rule:SetPoint("TOPLEFT", PAD - 4, -y) rule:SetPoint("TOPRIGHT", -PAD + 4, -y)
-	y = y + 12
+	-- the graph: its head (the stretch shown, the average's key, - and +), the plot, the foot
+	local gy = 117 + 7
+	panel.gTitle = D.Shadowed(D.Font(body, 10, C.soft))
+	panel.gTitle:SetPoint("TOPLEFT", PAD, -gy)
+	panel.zoomIn = D.IconButton(body, "Plus", 16)
+	panel.zoomIn:SetPoint("TOPRIGHT", -PAD, -(gy - 3))
+	panel.zoomOut = D.IconButton(body, "Minus", 16)
+	panel.zoomOut:SetPoint("RIGHT", panel.zoomIn, "LEFT", -1, 0)
+	D.Hint(panel.zoomIn, "Zoom in") D.Hint(panel.zoomOut, "Zoom out")
+	panel.zoomIn:SetScript("OnClick", function() spanTo = math.max(MIN_SPAN, spanTo / 2) end)
+	panel.zoomOut:SetScript("OnClick", function() local g = panel.graph if g.tl then spanTo = math.min(math.max(MIN_SPAN, g.tl.T), spanTo * 2) end end)
+	local avgKey = Hot(body, function() return panel.tips.avg() end)
+	avgKey:SetPoint("RIGHT", panel.zoomOut, "LEFT", -6, 0)
+	avgKey:SetHeight(14)
+	panel.avgText = D.Shadowed(D.Font(avgKey, 10, DIM))
+	panel.avgText:SetPoint("RIGHT", -2, 0)
+	panel.avgSwatch = D.Tex(avgKey, "ARTWORK", 0, C.corner)
+	panel.avgSwatch:SetSize(12, 1)
+	panel.avgSwatch:SetPoint("RIGHT", panel.avgText, "LEFT", -5, 0)
+	panel.avgKey = avgKey
+	local graph = BuildGraph(body)
+	graph:SetPoint("TOPLEFT", PAD, -(gy + 17))
+	panel.graph = graph
+	panel.axisLabels = Pool(function() return D.Shadowed(D.Font(body, 10, DIM)) end)
+	panel.afterGraph = gy + 17 + GH + 4 + 13 + 4 -- the y under the foot's numbers
 
-	-- four numbers
-	panel.stats = {}
-	for i = 1, 4 do
-		local c = CreateFrame("Frame", nil, body)
-		c:SetSize(colW, 50)
-		c:SetPoint("TOPLEFT", PAD + (i - 1) * colW, -y)
-		c.k = Label(c) c.k:SetPoint("TOPLEFT", 10, 0)
-		c.v = Value16(c, 18) c.v:SetPoint("TOPLEFT", 10, -14)
-		c.s = Small(c) c.s:SetPoint("TOPLEFT", 10, -36) c.s:SetPoint("RIGHT", -4, 0)
-		panel.stats[i] = c
+	-- the other characters' switches (built as they are needed), then Session and Average
+	panel.chips = Pool(function()
+		local b = CreateFrame("Button", nil, body)
+		b:SetHeight(20)
+		b.bg = D.Tex(b, "BACKGROUND", 0, D.Rgb("#0d0b09")) b.bg:SetAllPoints()
+		b.edge = D.Edge(b, "BORDER", 0, C.line, 0)
+		b.key = D.Tex(b, "ARTWORK")
+		b.key:SetSize(7, 7)
+		b.key:SetPoint("LEFT", 5, 0)
+		b.text = D.Shadowed(D.Font(b, 11, C.dim))
+		b.text:SetPoint("LEFT", 17, 0)
+		b:SetScript("OnClick", Guard(function(self) if self.click then self.click() end end))
+		return b
+	end)
+	panel.rChips = Rule(body)
+	local kd = CreateFrame("Frame", nil, body)
+	kd:SetSize(W, 21 * 2 + 6)
+	panel.kd = kd
+	local function Row(y, label, tip)
+		local row = Hot(kd, tip)
+		row:SetPoint("TOPLEFT", 0, -y)
+		row:SetSize(W, 21)
+		row.k = D.Shadowed(D.Font(row, 12, DIM))
+		row.k:SetPoint("LEFT", PAD, 0)
+		row.k:SetText(label)
+		row.v = D.Shadowed(D.Font(row, 12, C.white))
+		row.v:SetPoint("RIGHT", -PAD, 0)
+		return row
 	end
-	y = y + 50 + 10
-
-	-- tabs and the chart
-	panel.modes = {}
-	local x = PAD + 6
-	for _, m in ipairs({ { "total", "Time to reach level" }, { "per", "Time per level" }, { "rate", "XP per hour" } }) do
-		local b = Tab(body, m[2], function() mode = m[1] Paint() end)
-		b:SetPoint("TOPLEFT", x, -y)
-		x = x + b:GetWidth() + 2
-		b.mode = m[1]
-		panel.modes[#panel.modes + 1] = b
-	end
-	y = y + 24
-	local chart = Inset(body)
-	chart:SetPoint("TOPLEFT", PAD, -y)
-	chart:SetSize(IN, 30 + CHART_H)
-	panel.chart = chart
-	panel.chips = {}
-	local plot = CreateFrame("Frame", nil, chart)
-	plot:SetPoint("TOPLEFT", 0, -30)
-	plot:SetSize(IN, CHART_H)
-	plot:EnableMouse(true)
-	plot:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	panel.plot = plot
-	panel.lines, panel.shades, panel.fills, panel.dots, panel.labels, panel.grid = {}, {}, {}, {}, {}, {}
-	panel.cross = plot:CreateLine(nil, "OVERLAY")
-	panel.cross:SetThickness(1)
-	panel.cross:SetColorTexture(1, 1, 1, 0.35)
-	panel.cross:Hide()
-	y = y + chart:GetHeight() + 10
-
-	-- the pet
-	local pet = Inset(body)
-	pet:SetPoint("TOPLEFT", PAD, -y)
-	pet:SetSize(IN, 66)
-	pet.ring = pet:CreateTexture(nil, "ARTWORK", nil, -1)
-	pet.ring:SetTexture(RING) pet.ring:SetSize(50, 50) pet.ring:SetPoint("LEFT", 10, 0)
-	pet.ring:SetVertexColor(0.72, 0.58, 0.18)
-	pet.portrait = pet:CreateTexture(nil, "ARTWORK")
-	pet.portrait:SetSize(46, 46)
-	pet.portrait:SetPoint("CENTER", pet.ring, "CENTER")
-	local mask = pet:CreateMaskTexture()
-	mask:SetTexture(RING, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-	mask:SetAllPoints(pet.portrait)
-	pet.portrait:AddMaskTexture(mask)
-	pet.name = Value16(pet, 14) pet.name:SetPoint("TOPLEFT", 72, -10)
-	pet.level = Font(pet, "GameFontNormal", 13, GOLD) pet.level:SetPoint("LEFT", pet.name, "RIGHT", 8, 0)
-	pet.family = Small(pet) pet.family:SetPoint("LEFT", pet.level, "RIGHT", 6, 0)
-	local pw = 230
-	pet.bar = Well(pet, 8)
-	pet.bar:SetPoint("TOPLEFT", 72, -31) pet.bar:SetWidth(pw)
-	pet.fill = pet.bar:CreateTexture(nil, "ARTWORK")
-	Gradient(pet.fill, QUEST_TOP, QUEST_BOTTOM)
-	pet.fill:SetPoint("TOPLEFT") pet.fill:SetPoint("BOTTOMLEFT")
-	pet.xp = Small(pet) pet.xp:SetPoint("TOPLEFT", 72, -44)
-	pet.cells = {}
-	for i = 1, 3 do
-		local c = CreateFrame("Frame", nil, pet)
-		c:SetSize(80, 40)
-		c:SetPoint("TOPLEFT", 72 + pw + 22 + (i - 1) * 84, -12)
-		c.k = Label(c) c.k:SetPoint("TOPLEFT")
-		c.v = Value16(c, 15) c.v:SetPoint("TOPLEFT", 0, -15)
-		pet.cells[i] = c
-	end
+	panel.session = Row(3, "Session", function() return panel.tips.session() end)
+	panel.reset = D.IconButton(panel.session, "Reset", 18)
+	panel.reset:SetPoint("LEFT", panel.session.k, "RIGHT", 6, 0)
+	D.Hint(panel.reset, "Reset session")
+	panel.reset:SetScript("OnClick", Guard(function() if R() and R().ResetSession then R().ResetSession() Paint() end end))
+	panel.average = Row(24, "Average", function() return panel.tips.avg() end)
+	-- the pet (hunters)
+	panel.rPet = Rule(body)
+	local pet = Hot(body, function() return panel.tips.pet() end)
+	pet:SetSize(W, 21)
+	pet.k = D.Shadowed(D.Font(pet, 12, DIM)) pet.k:SetPoint("LEFT", PAD, 0)
+	pet.v = D.Shadowed(D.Font(pet, 12, C.white)) pet.v:SetPoint("RIGHT", -PAD, 0)
 	panel.pet = pet
-	panel.petY = y
 
 	tinsert(UISpecialFrames, "SpookieUIXPOverview")
 	panel:SetScript("OnHide", function()
@@ -512,7 +540,7 @@ local function Build()
 		Motion.Stop(panel, "show")
 		panel:SetAlpha(1)
 		Place()
-		if GameTooltip:IsOwned(plot) then GameTooltip:Hide() end
+		TipOff()
 	end)
 	local tick, sinceLeave = 0, nil
 	panel:SetScript("OnUpdate", Guard(function(_, elapsed)
@@ -523,18 +551,25 @@ local function Build()
 			sinceLeave = (sinceLeave or 0) + elapsed
 			if sinceLeave >= LEAVE_GRACE then sinceLeave = nil XO.Close(true) return end
 		end
-		-- the chart under the pointer
-		if plot:IsMouseOver() then
-			local cx = GetCursorPosition() / (plot:GetEffectiveScale() or 1)
-			local left = plot:GetLeft() or 0
-			if panel.scaleX then
-				local level = math.floor((cx - left - CHART_L) / panel.scaleX + panel.minL + 0.5)
-				level = math.max(panel.minL, math.min(panel.maxL, level))
-				if level ~= panel.hoverL then panel.hoverL = level Readout(level) end
-			end
-		elseif panel.hoverL then
-			panel.hoverL = nil
-			Readout(nil)
+		-- the stretch glides to where it was asked to go: a fifth of the way a frame (at once with reduced motion)
+		local d = spanTo - span
+		if math.abs(d) > math.max(2, span * 0.002) then
+			span = Motion.reduced and spanTo or (span + d * math.min(1, elapsed * 12))
+			Render()
+		elseif d ~= 0 then
+			span = spanTo
+			Render()
+		end
+		-- the pointer on the graph
+		local g = panel.graph
+		if g:IsMouseOver() and g.tl then
+			local x = (GetCursorPosition() / (g:GetEffectiveScale() or 1)) - (g:GetLeft() or 0)
+			x = math.max(0, math.min(GW, x))
+			if g.probe ~= math.floor(x) then g.probe = math.floor(x) XO.Probe(x) end
+		elseif g.probe then
+			g.probe = nil
+			g.guide:Hide() g.dot:Hide()
+			TipOff()
 		end
 		tick = tick + elapsed
 		if tick >= 1 then tick = 0 Paint(true) end
@@ -542,413 +577,498 @@ local function Build()
 end
 
 --------------------------------------------------------------------------------
--- Paint
+-- The graph
 --------------------------------------------------------------------------------
 
-local function Pool(list, make)
-	return function(i)
-		local o = list[i]
-		if not o then o = make() list[i] = o end
-		return o
-	end
-end
-
-local Line, Shade, Fill, Dot, AxisLabel, GridLine
-
-local function Pools()
-	local plot = panel.plot
-	Line = Pool(panel.lines, function() return plot:CreateLine(nil, "ARTWORK", nil, 2) end)
-	Shade = Pool(panel.shades, function() return plot:CreateLine(nil, "ARTWORK", nil, 1) end)
-	Fill = Pool(panel.fills, function()
-		local t = plot:CreateTexture(nil, "BORDER")
-		return t
-	end)
-	Dot = Pool(panel.dots, function()
-		local d = plot:CreateTexture(nil, "OVERLAY")
-		d:SetTexture(RING)
-		local edge = plot:CreateTexture(nil, "OVERLAY", nil, -1)
-		edge:SetTexture(RING)
-		edge:SetVertexColor(0, 0, 0, 1)
-		d.edge = edge
-		return d
-	end)
-	AxisLabel = Pool(panel.labels, function() return Small(plot) end)
-	GridLine = Pool(panel.grid, function()
-		local t = plot:CreateTexture(nil, "BACKGROUND", nil, 1)
-		t:SetHeight(1)
-		return t
-	end)
-end
-
-local function Chips(chars)
-	for _, chip in ipairs(panel.chips) do chip:Hide() end
-	local right = IN - 8
-	local placed = {}
-	for i, c in ipairs(chars) do
-		local chip = panel.chips[i]
-		if not chip then
-			chip = CreateFrame("Button", nil, panel.chart)
-			chip:SetHeight(20)
-			local back = chip:CreateTexture(nil, "BACKGROUND")
-			back:SetAllPoints() back:SetColorTexture(0, 0, 0, 0.45)
-			local function Edge(p1, p2, w, h)
-				local t = chip:CreateTexture(nil, "BORDER") t:SetColorTexture(0.24, 0.21, 0.17, 1)
-				t:SetPoint(p1) t:SetPoint(p2) if w then t:SetWidth(w) else t:SetHeight(h) end
-			end
-			Edge("TOPLEFT", "TOPRIGHT", nil, 1) Edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1)
-			Edge("TOPLEFT", "BOTTOMLEFT", 1) Edge("TOPRIGHT", "BOTTOMRIGHT", 1)
-			chip.icon = chip:CreateTexture(nil, "ARTWORK") chip.icon:SetSize(16, 16) chip.icon:SetPoint("LEFT", 3, 0)
-			chip.text = Font(chip, "GameFontHighlightSmall", 11) chip.text:SetPoint("LEFT", 23, 0)
-			chip.lvl = Small(chip) chip.lvl:SetPoint("LEFT", chip.text, "RIGHT", 5, 0)
-			panel.chips[i] = chip
+-- The kept points pooled for the stretch shown: about three screen units a point, counted from now backwards.
+local function Groups(tl)
+	local fine = {}
+	for _, q in ipairs(tl.seg) do if q.fine then fine[#fine + 1] = q end end
+	local per = math.max(1, math.ceil(3 / (POINT / span * GW)))
+	local out = {}
+	local e = #fine
+	-- (the newest point is only as old as the five minutes have run: under half of them it joins the point before, so
+	-- the line's right end is not a few seconds' worth)
+	local young = e >= 2 and (fine[e].t1 - fine[e].t0) < POINT / 2
+	while e > 0 do
+		local from = math.max(1, e - per + 1 - ((young and e == #fine) and 1 or 0))
+		local xp, active, away, holes = 0, 0, 0, 0
+		for i = from, e do
+			local q = fine[i]
+			xp, active = xp + q.xp, active + q.active
+			if q.hole then holes = holes + 1 elseif q.away then away = away + (q.t1 - q.t0) else away = away + math.max(0, (q.t1 - q.t0) - q.active) end
 		end
-		SetClassIcon(chip.icon, c.class)
-		chip.text:SetText(c.name)
-		chip.lvl:SetText(tostring(c.top))
-		local on = c.me or not altOff[c.guid]
-		local r, g, b = RGB(c.class)
-		chip.text:SetTextColor(r, g, b)
-		chip:SetAlpha(on and 1 or 0.45)
-		chip.icon:SetDesaturated(not on)
-		chip:SetWidth(23 + math.ceil(chip.text:GetStringWidth() or 0) + 5 + math.ceil(chip.lvl:GetStringWidth() or 0) + 8)
-		chip:SetScript("OnClick", not c.me and function() altOff[c.guid] = not altOff[c.guid] Paint() end or nil)
-		placed[#placed + 1] = chip
-	end
-	-- right-aligned in the chart's top, as many as fit
-	local x = right
-	for i = #placed, 1, -1 do
-		local chip = placed[i]
-		local total = 0
-		for k = 1, i do total = total + placed[k]:GetWidth() + 6 end
-		if total - 6 <= right - 8 then
-			x = right
-			for k = i, 1, -1 do
-				local ch = placed[k]
-				x = x - ch:GetWidth()
-				ch:ClearAllPoints()
-				ch:SetPoint("TOPLEFT", panel.chart, "TOPLEFT", x, -6)
-				ch:Show()
-				x = x - 6
-			end
-			break
-		end
-		chip:Hide()
-	end
-end
-
--- Catmull-Rom through the points, SMOOTH pieces between two: { { x, y }, ... }
-local function Smooth(pts)
-	if #pts < 3 then return pts end
-	local out = { pts[1] }
-	for i = 1, #pts - 1 do
-		local p0, p1, p2, p3 = pts[i - 1] or pts[i], pts[i], pts[i + 1], pts[i + 2] or pts[i + 1]
-		for s = 1, SMOOTH do
-			local t = s / SMOOTH
-			local t2, t3 = t * t, t * t * t
-			local function C(a, b, c, d) return 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3) end
-			local yv = C(p0[2], p1[2], p2[2], p3[2])
-			local lo, hi = math.min(p1[2], p2[2]), math.max(p1[2], p2[2])
-			out[#out + 1] = { C(p0[1], p1[1], p2[1], p3[1]), math.max(lo, math.min(hi, yv)) } -- never overshoots a level's value
-		end
+		table.insert(out, 1, { t0 = fine[from].t0, t1 = fine[e].t1, xp = xp, active = active, awaySeconds = away,
+			rate = active >= 15 and xp / active * 3600 or 0, gone = active < 15, hole = holes == e - from + 1, level = fine[e].level })
+		e = from - 1
 	end
 	return out
 end
 
-function PaintChart()
-	if not Line then Pools() end
-	local chars = Characters()
-	Chips(chars)
-	panel.shown = {}
-	local maxL, maxV = 2, 0
-	for _, c in ipairs(chars) do
-		if c.me or not altOff[c.guid] then
-			panel.shown[#panel.shown + 1] = c
-			for level = 2, c.top do
-				local v = Value(c, level)
-				if v then maxV = math.max(maxV, v) if level > maxL then maxL = level end end
+Render = function()
+	local g = panel and panel.graph
+	local tl = g and g.tl
+	if not tl then return end
+	local T, t0 = tl.T, tl.T - span
+	local function X(t) return (t - t0) / span * GW end
+	local groups = Groups(tl)
+	g.groups = groups
+	-- a level that is narrow on screen is one point; a wide one is a flat stretch
+	local function Ends(a, b)
+		local px = X(b) - X(a)
+		if px < 16 then return { (a + b) / 2 } end
+		local m = (b - a) * math.min(0.3, 9 / px)
+		return { a + m, b - m }
+	end
+	local runs, run = {}, {}
+	for _, q in ipairs(tl.seg) do
+		if not q.fine and q.t1 > t0 - span * 0.1 then
+			for _, t in ipairs(Ends(q.t0, q.t1)) do run[#run + 1] = { X(t), q.rate } end
+		end
+	end
+	for _, gr in ipairs(groups) do
+		if gr.t1 > t0 - span * 0.1 then
+			if gr.gone then
+				if #run > 0 then runs[#runs + 1] = run end
+				run = {}
+			else
+				run[#run + 1] = { X((gr.t0 + gr.t1) / 2), gr.rate }
 			end
 		end
 	end
-	maxL = math.max(maxL, 10)
-	local minL = 2
-	-- round steps for the left scale
-	local raw = math.max(maxV, 0.01) / 4
-	local mag = 10 ^ math.floor(math.log10(raw))
-	local step
-	for _, m in ipairs({ 1, 2, 2.5, 5, 10 }) do if m * mag >= raw then step = m * mag break end end
-	local top = step * 4
-	local plotW, plotH = IN - CHART_L - 14, CHART_H - CHART_B - CHART_T
-	panel.minL, panel.maxL = minL, maxL
-	panel.scaleX = plotW / (maxL - minL)
-	local function X(level) return CHART_L + (level - minL) * panel.scaleX end
-	local function Y(v) return CHART_B + v / top * plotH end
-	panel.X, panel.Y = X, Y
-	local li = 0
-	for i = 0, 4 do
-		local g = GridLine(i + 1)
-		g:ClearAllPoints()
-		g:SetPoint("BOTTOMLEFT", panel.plot, "BOTTOMLEFT", CHART_L, Y(step * i))
-		g:SetWidth(plotW)
-		g:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], i == 0 and 0.25 or 0.08)
-		g:Show()
-		li = li + 1
-		local fs = AxisLabel(li)
-		fs:ClearAllPoints()
-		fs:SetJustifyH("RIGHT")
-		fs:SetTextColor(GREY[1], GREY[2], GREY[3])
-		fs:SetPoint("RIGHT", panel.plot, "BOTTOMLEFT", CHART_L - 6, Y(step * i))
-		local v = step * i
-		fs:SetText(mode == "rate" and (("%gk"):format(v)) or (("%gh"):format(v)))
-		fs:Show()
-	end
-	for level = 10, maxL, 10 do
-		li = li + 1
-		local fs = AxisLabel(li)
-		fs:ClearAllPoints()
-		fs:SetJustifyH("CENTER")
-		fs:SetTextColor(GREY[1], GREY[2], GREY[3])
-		fs:SetPoint("TOP", panel.plot, "BOTTOMLEFT", X(level), CHART_B - 6)
-		fs:SetText(tostring(level))
-		fs:Show()
-	end
-	li = li + 1
-	local lv = AxisLabel(li)
-	lv:ClearAllPoints()
-	lv:SetJustifyH("RIGHT")
-	lv:SetPoint("TOPRIGHT", panel.plot, "BOTTOMLEFT", CHART_L - 6, CHART_B - 6)
-	lv:SetText("Level")
-	lv:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-	lv:Show()
-	for i = li + 1, #panel.labels do panel.labels[i]:Hide() end
-	-- the lines: alts first, yours on top
-	local n, d, f = 0, 0, 0
-	for k = #panel.shown, 1, -1 do
-		local c = panel.shown[k]
-		local r, g, b = RGB(c.class)
-		-- runs of known levels, each drawn smooth
-		local runs, run = {}, nil
-		for level = minL, c.top do
-			local v = Value(c, level)
-			if v then
-				if not run then run = {} runs[#runs + 1] = run end
-				run[#run + 1] = { X(level), Y(v) }
-			else run = nil end
-		end
-		local last
-		for _, pts in ipairs(runs) do
-			-- pieces of at least MIN_PIECE pixels: the game leaves out a line much shorter than its thickness, and a
-			-- curve of 1 px pieces drew dashed (report 2026-11-30 08:55, "the charts have gaps")
-			local raw, sm = Smooth(pts), {}
-			for i, p in ipairs(raw) do
-				local q = sm[#sm]
-				if not q or i == #raw or (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 >= MIN_PIECE * MIN_PIECE then sm[#sm + 1] = p end
-			end
-			for i = 2, #sm do
-				local a, z = sm[i - 1], sm[i]
-				n = n + 1
-				local sh = Shade(n)
-				sh:SetStartPoint("BOTTOMLEFT", panel.plot, a[1], a[2])
-				sh:SetEndPoint("BOTTOMLEFT", panel.plot, z[1], z[2])
-				sh:SetThickness(c.me and 5.5 or 4)
-				sh:SetColorTexture(0, 0, 0, 0.5)
-				sh:Show()
-				local l = Line(n)
-				l:SetStartPoint("BOTTOMLEFT", panel.plot, a[1], a[2])
-				l:SetEndPoint("BOTTOMLEFT", panel.plot, z[1], z[2])
-				l:SetThickness(c.me and 3 or 2)
-				l:SetColorTexture(r, g, b, c.me and 1 or 0.75)
-				l:Show()
-				if c.me then
-					-- the soft fill under your line: a column per piece, fading to nothing at the base
-					f = f + 1
-					local col = Fill(f)
-					col:SetTexture("Interface\\Buttons\\WHITE8X8")
-					col:SetGradient("VERTICAL", CreateColor(r, g, b, 0), CreateColor(r, g, b, 0.28))
-					col:ClearAllPoints()
-					local h = math.max(0.5, (a[2] + z[2]) / 2 - CHART_B)
-					col:SetPoint("BOTTOMLEFT", panel.plot, "BOTTOMLEFT", a[1], CHART_B)
-					col:SetSize(math.max(0.5, z[1] - a[1]), h)
-					col:Show()
+	if #run > 0 then runs[#runs + 1] = run end
+	-- the others, level by level under your own levels
+	local others = {}
+	for _, c in ipairs(panel.alts or {}) do
+		if altOn[c.guid] then
+			local pts = {}
+			for _, s in ipairs(tl.spans) do
+				local rate = LevelRate(c.rec, s.level)
+				if rate and s.t1 > t0 - span * 0.1 then
+					for _, t in ipairs(Ends(s.t0, s.t1)) do pts[#pts + 1] = { X(t), rate } end
 				end
 			end
-			last = pts[#pts]
-		end
-		if last then
-			d = d + 1
-			local dot = Dot(d)
-			local s = c.me and 8 or 6
-			dot:SetSize(s, s)
-			dot:SetVertexColor(r, g, b)
-			dot:ClearAllPoints()
-			dot:SetPoint("CENTER", panel.plot, "BOTTOMLEFT", last[1], last[2])
-			dot.edge:SetSize(s + 3, s + 3)
-			dot.edge:ClearAllPoints()
-			dot.edge:SetPoint("CENTER", dot)
-			dot:Show() dot.edge:Show()
+			others[#others + 1] = { c = c, pts = pts }
 		end
 	end
-	for i = n + 1, #panel.lines do panel.lines[i]:Hide() panel.shades[i]:Hide() end
-	for i = f + 1, #panel.fills do panel.fills[i]:Hide() end
-	for i = d + 1, #panel.dots do panel.dots[i]:Hide() panel.dots[i].edge:Hide() end
-	for _, b in ipairs(panel.modes) do b:SetOn(b.mode == mode) end
-	Readout(panel.hoverL)
+	-- the scale: the highest value in view, rounded up to a ten thousand; it glides too
+	local peak = math.max(40000, panel.avg or 0)
+	local function See(list) for _, p in ipairs(list) do if p[1] >= -4 and p[1] <= GW + 4 and p[2] > peak then peak = p[2] end end end
+	for _, r in ipairs(runs) do See(r) end
+	for _, o in ipairs(others) do See(o.pts) end
+	local want = math.ceil(peak / 10000) * 10000
+	yMax = math.abs(want - yMax) < 300 and want or (yMax + (want - yMax) * 0.2)
+	local function Y(v) return 2 + math.min(v, yMax * 1.06) / yMax * (GH - 8) end
+	g.X, g.Y, g.t0 = X, Y, t0
+	g.top:SetText(K(yMax):gsub("%.0k", "k"))
+	g.none:SetShown(#runs == 0 and #others == 0)
+	-- where a level began
+	local lastX = nil
+	for i = #tl.spans, 2, -1 do
+		local x = X(tl.spans[i].t0)
+		if x > 1 and x < GW - 1 and (not lastX or lastX - x >= 7) then
+			lastX = x
+			local m = g.marks.Get()
+			m:ClearAllPoints()
+			m:SetPoint("BOTTOMLEFT", x, 0)
+			m:SetHeight(GH - 4)
+		end
+	end
+	g.marks.Done()
+	if panel.avg then
+		g.avg:ClearAllPoints()
+		g.avg:SetPoint("BOTTOMLEFT", 0, Y(panel.avg))
+		g.avg:SetPoint("BOTTOMRIGHT", 0, Y(panel.avg))
+		g.avg:Show()
+	else
+		g.avg:Hide()
+	end
+	-- the lines, and the fill under yours
+	local heights = {}
+	local function Draw(pool, pts, thick, color)
+		local curve = Smooth(pts)
+		if #curve == 1 then curve = { curve[1], { curve[1][1] + 1, curve[1][2] } } end
+		for i = 1, #curve - 1 do
+			local a, b = curve[i], curve[i + 1]
+			if b[1] >= -2 and a[1] <= GW + 2 then
+				local ax, bx = math.max(-2, a[1]), math.min(GW + 2, b[1])
+				local ay = a[2] + (b[2] - a[2]) * (b[1] > a[1] and (ax - a[1]) / (b[1] - a[1]) or 0)
+				local by = a[2] + (b[2] - a[2]) * (b[1] > a[1] and (bx - a[1]) / (b[1] - a[1]) or 0)
+				local l = pool.Get()
+				l:SetStartPoint("BOTTOMLEFT", g, math.max(0, ax), Y(ay))
+				l:SetEndPoint("BOTTOMLEFT", g, math.min(GW, bx), Y(by))
+				l:SetThickness(thick)
+				if color then l:SetVertexColor(color[1], color[2], color[3], 1) end
+			end
+		end
+		return curve
+	end
+	for _, o in ipairs(others) do
+		if #o.pts > 0 then
+			Draw(g.under, o.pts, 5)
+			Draw(g.others, o.pts, 2.6, ClassRGB(o.c.class))
+		end
+	end
+	for _, r in ipairs(runs) do
+		Draw(g.under, r, 7)
+		local curve = Draw(g.mine, r, 4)
+		for i = 1, #curve - 1 do
+			local a, b = curve[i], curve[i + 1]
+			for x = math.max(0, math.ceil(a[1] / 2) * 2), math.min(GW - 2, b[1]), 2 do
+				local f = b[1] > a[1] and (x - a[1]) / (b[1] - a[1]) or 0
+				heights[x] = math.max(heights[x] or 0, Y(a[2] + (b[2] - a[2]) * f))
+			end
+		end
+	end
+	for x, h in pairs(heights) do
+		local t = g.fills.Get()
+		t:ClearAllPoints()
+		t:SetPoint("BOTTOMLEFT", x, 0)
+		t:SetSize(2, math.max(1, h))
+		D.Gradient(t, "VERTICAL", { 0.63, 0.36, 1, 0 }, { 0.63, 0.36, 1, 0.42 })
+	end
+	g.fills.Done() g.under.Done() g.mine.Done() g.others.Done()
+	-- a word in a gap wide enough to hold one
+	local i = 1
+	while i <= #groups do
+		local gr = groups[i]
+		local word = gr.hole and nil or (gr.gone and "Away" or (gr.xp == 0 and "No XP" or nil))
+		if word then
+			local j = i
+			while j + 1 <= #groups and not groups[j + 1].hole and (groups[j + 1].gone and "Away" or (groups[j + 1].xp == 0 and "No XP" or nil)) == word do j = j + 1 end
+			local xa, xb = math.max(0, X(gr.t0)), math.min(GW, X(groups[j].t1))
+			if xb - xa >= 34 then
+				local fs = g.words.Get()
+				fs:ClearAllPoints()
+				fs:SetPoint("BOTTOM", g, "BOTTOMLEFT", (xa + xb) / 2, 3)
+				fs:SetText(word)
+			end
+			i = j + 1
+		else
+			i = i + 1
+		end
+	end
+	g.words.Done()
+	-- the head and the foot: time while the stretch is inside this level, levels once it reaches back past it
+	local first = tl.level
+	for _, s in ipairs(tl.spans) do if s.t1 > t0 then first = s.level break end end
+	panel.gTitle:SetText(first < tl.level and ("Level " .. first .. " - " .. tl.level) or (math.abs(span - 3600) < 90 and "Last hour" or ("Last " .. Span(span))))
+	local labels, taken = { { GW, "Now", "RIGHT" } }, { { GW - 24, GW } }
+	if first == tl.level then
+		labels[#labels + 1] = { 0, "-" .. Span(span), "LEFT" }
+		taken[#taken + 1] = { 0, 44 }
+	end
+	local marks = {}
+	for i2 = 2, #tl.spans do
+		local x = X(tl.spans[i2].t0)
+		if x > 1 and x < GW - 1 then marks[#marks + 1] = { x, tl.spans[i2].level } end
+	end
+	table.sort(marks, function(a, b)
+		local ra, rb = (a[2] % 10 == 0 and 2 or 0) + (a[2] % 5 == 0 and 1 or 0), (b[2] % 10 == 0 and 2 or 0) + (b[2] % 5 == 0 and 1 or 0)
+		if ra ~= rb then return ra > rb end
+		return a[2] > b[2]
+	end)
+	for _, m in ipairs(marks) do
+		local free = true
+		for _, tk in ipairs(taken) do if not (m[1] + 9 < tk[1] - 6 or m[1] - 9 > tk[2] + 6) then free = false break end end
+		if free then
+			labels[#labels + 1] = { m[1], tostring(m[2]), "CENTER" }
+			taken[#taken + 1] = { m[1] - 9, m[1] + 9 }
+		end
+	end
+	for _, l in ipairs(labels) do
+		local fs = panel.axisLabels.Get()
+		fs:ClearAllPoints()
+		if l[3] == "RIGHT" then fs:SetPoint("TOPRIGHT", g, "BOTTOMRIGHT", 0, -4)
+		elseif l[3] == "LEFT" then fs:SetPoint("TOPLEFT", g, "BOTTOMLEFT", 0, -4)
+		else fs:SetPoint("TOP", g, "BOTTOMLEFT", l[1], -4) end
+		fs:SetText(l[2])
+	end
+	panel.axisLabels.Done()
+	panel.zoomOut:Look(spanTo >= T - 1 and "off" or "normal")
+	panel.zoomIn:Look(spanTo <= MIN_SPAN + 1 and "off" or "normal")
 end
 
--- Pointing at the chart: a line at that level and a GameTooltip with every character there, fastest first.
-function Readout(level)
-	if not level then
-		panel.cross:Hide()
-		if GameTooltip:IsOwned(panel.plot) then GameTooltip:Hide() end
-		return
+-- The pointer on the graph at x: a line and a dot at that moment, and its numbers beside the window.
+function XO.Probe(x)
+	local g = panel and panel.graph
+	local tl = g and g.tl
+	if not (tl and g.X) then return end
+	local t = math.min(tl.T - 1, g.t0 + x / GW * span)
+	local function Others(level)
+		local rows = {}
+		for _, c in ipairs(panel.alts or {}) do
+			local rate = altOn[c.guid] and LevelRate(c.rec, level)
+			if rate then rows[#rows + 1] = { c.name, K(rate) .. "/hr" } end
+		end
+		return rows
 	end
-	local X = panel.X
-	panel.cross:SetStartPoint("BOTTOMLEFT", panel.plot, X(level), CHART_B)
-	panel.cross:SetEndPoint("BOTTOMLEFT", panel.plot, X(level), CHART_H - CHART_T + 4)
-	panel.cross:Show()
-	local list = {}
-	for _, c in ipairs(panel.shown or {}) do
-		local v = Value(c, level, true)
-		if v then list[#list + 1] = { c = c, v = v } end
+	local title, rows, sum, rate, gone
+	if t >= tl.fineStart and g.groups and #g.groups > 0 then
+		local gr = g.groups[#g.groups]
+		for _, q in ipairs(g.groups) do if t >= q.t0 and t < q.t1 then gr = q break end end
+		local near, far = math.floor((tl.T - gr.t1) / 60 + 0.5), math.floor((tl.T - gr.t0) / 60 + 0.5)
+		title = near < 1 and ("Last " .. Span(far * 60)) or (Span(near * 60) .. " - " .. Span(far * 60) .. " ago")
+		rate, gone = gr.rate, gr.gone or gr.hole
+		if gr.hole then rows = { { "No data", Span(gr.t1 - gr.t0) } }
+		elseif gr.gone then rows = { { "Away", Span(gr.awaySeconds) } }
+		else
+			rows = { { "XP", Big(gr.xp) }, { "XP/hour", K(gr.rate) } }
+			if gr.awaySeconds >= 60 then rows[#rows + 1] = { "Away", Span(gr.awaySeconds) } end
+			for _, r in ipairs(Others(gr.level)) do rows[#rows + 1] = r end
+			if panel.avg then sum = { "vs average", (gr.rate >= panel.avg and "+" or "-") .. K(math.abs(gr.rate - panel.avg)) } end
+		end
+	else
+		local q = tl.seg[1]
+		for _, s in ipairs(tl.seg) do if not s.fine and t >= s.t0 and t < s.t1 then q = s break end end
+		if not q or q.fine then return end
+		title, rate = "Level " .. q.level, q.rate
+		rows = { { "XP/hour", K(q.rate) } }
+		for _, r in ipairs(Others(q.level)) do rows[#rows + 1] = r end
+		rows[#rows + 1] = { "Time", Span(q.took) }
 	end
-	table.sort(list, function(a, b) if mode == "rate" then return a.v > b.v end return a.v < b.v end)
-	GameTooltip:SetOwner(panel.plot, "ANCHOR_NONE")
-	GameTooltip:ClearAllPoints()
-	local x = X(level)
-	if x > IN / 2 then GameTooltip:SetPoint("TOPRIGHT", panel.plot, "TOPLEFT", x - 12, -4)
-	else GameTooltip:SetPoint("TOPLEFT", panel.plot, "TOPLEFT", x + 12, -4) end
-	GameTooltip:AddLine(mode == "total" and ("Time to reach level %d"):format(level)
-		or mode == "per" and ("Time on level %d"):format(level) or ("XP per hour on level %d"):format(level), 1, 1, 1)
-	if #list == 0 then
-		GameTooltip:AddLine("Nobody's time is known here", GREY[1], GREY[2], GREY[3])
+	g.guide:ClearAllPoints()
+	g.guide:SetPoint("BOTTOMLEFT", x, 0)
+	g.guide:SetHeight(GH)
+	g.guide:Show()
+	if gone or not rate then g.dot:Hide()
+	else
+		g.dot:ClearAllPoints()
+		g.dot:SetPoint("CENTER", g, "BOTTOMLEFT", x, g.Y(rate))
+		g.dot:Show()
 	end
-	if mode ~= "total" and #list > 0 then
-		GameTooltip:AddLine("This level alone; the lines show 5 levels together", GREY[1], GREY[2], GREY[3])
-	end
-	local best = list[1] and list[1].v
-	for i, e in ipairs(list) do
-		local cr, cg, cb = RGB(e.c.class)
-		local right
-		if i == 1 and #list > 1 then right = Fmt(e.v) .. "  |cff19ff19fastest|r"
-		elseif i > 1 then
-			right = Fmt(e.v) .. "  " .. GREY_HEX .. (mode == "rate" and ("%.1fk less"):format(best - e.v) or (Span((e.v - best) * 3600) .. " slower")) .. "|r"
-		else right = Fmt(e.v) end
-		GameTooltip:AddDoubleLine(e.c.name, right, cr, cg, cb, 1, 1, 1)
-	end
-	GameTooltip:Show()
+	Tip(title, rows, sum)
 end
 
-local function PaintPet()
-	local pet = panel.pet
+--------------------------------------------------------------------------------
+-- Paint
+--------------------------------------------------------------------------------
+
+Paint = function(light)
+	if not panel then return end
+	local XPBar, Rate = ns.XPBar, R()
+	local s = sample or (XPBar and XPBar.State and XPBar.State()) or {}
+	local level, cur, max = s.level or 0, s.cur or 0, math.max(1, s.max or 1)
+	local frac = math.min(1, cur / max)
+	local left = math.max(0, max - cur)
+	local ready, nReady, open, nOpen, rested = s.ready or 0, s.nReady or 0, s.open or 0, s.nOpen or 0, s.rested or 0
+	local chars = Characters()
+	local me
+	panel.alts = {}
+	for _, c in ipairs(chars) do if c.me then me = c else panel.alts[#panel.alts + 1] = c end end
+	local rec = me and me.rec or {}
+	local rate = Rate and Rate.SessionRate and Rate.SessionRate()
+	local avg, avgLevels = Average(rec, level)
+	panel.avg = avg
+	local seconds, sessionXP, away = 0, 0, false
+	if Rate and Rate.Session then seconds, sessionXP, away = Rate.Session() end
+
+	-- banner
+	panel.level:SetText("Level " .. level)
+	panel.pct:SetText(math.floor(frac * 100) .. "%")
+	local enough = ready >= left and ready > 0
+	local reachLevel, into, of = level + 1, 0, XP_TO_LEVEL[level + 1] or 0
+	if enough then
+		into = ready - left
+		while of > 0 and into >= of and XP_TO_LEVEL[reachLevel + 1] do into, reachLevel = into - of, reachLevel + 1 of = XP_TO_LEVEL[reachLevel] end
+	end
+	local ttl = rate and rate > 0 and left / rate * 3600 or nil
+	panel.rightPct:SetShown(enough)
+	panel.rightValue:ClearAllPoints()
+	if enough then
+		panel.rightLabel:SetText("") -- (the banner also holds the level, its percent and the close button: no room for the words; the Completed lane's colour says it)
+		panel.rightValue:SetText("Level " .. reachLevel)
+		panel.rightPct:SetText(of > 0 and (math.floor(into / of * 100) .. "%") or "")
+		panel.rightValue:SetPoint("RIGHT", panel.rightPct, "LEFT", -5, 0)
+	else
+		panel.rightLabel:SetText("Time to level")
+		panel.rightValue:SetText(ttl and Span(ttl) or "-")
+		panel.rightValue:SetPoint("RIGHT", -2, 0)
+	end
+	panel.rightLabel:ClearAllPoints()
+	panel.rightLabel:SetPoint("RIGHT", panel.rightValue, "LEFT", -6, 0)
+	panel.rightKey:SetShown(enough)
+	panel.rightKey:ClearAllPoints()
+	panel.rightKey:SetPoint("RIGHT", panel.rightValue, "LEFT", -6, 0)
+	panel.right:SetWidth((enough and 13 or (panel.rightLabel:GetStringWidth() or 60)) + (panel.rightValue:GetStringWidth() or 40) + (enough and (panel.rightPct:GetStringWidth() or 20) + 6 or 0) + 12)
+
+	-- the bar
+	local slot = panel.slot
+	local A = XPBar and XPBar.ATLAS or {}
+	local F = XPBar and XPBar.FILLS or {}
+	local r1, r2 = frac + ready / max, frac + (ready + open) / max
+	Part(slot.xp, A.xp, 0, frac, 0, 1, GW, 16)
+	Part(slot.done, F.orange or A.quests, frac, r1, 0, 0.56, GW, 16)
+	Part(slot.open, F.yellow or A.quests, math.min(1, r1), r2, 0, 0.56, GW, 16)
+	Part(slot.rest, A.rested, frac, frac + rested / max, 0.56, 1, GW, 16)
+	local reach = math.min(1, math.max(r2, frac + rested / max))
+	slot.split:ClearAllPoints()
+	slot.split:SetPoint("TOPLEFT", GW * frac, -8)
+	slot.split:SetWidth(math.max(0.5, GW * (reach - frac)))
+	slot.split:SetShown(reach > frac)
+	local function Zone(hot, a, b, top, bottom)
+		a, b = math.max(0, a), math.min(1, b)
+		hot:SetShown(b > a)
+		hot:ClearAllPoints()
+		hot:SetPoint("TOPLEFT", GW * a, -16 * top)
+		hot:SetSize(math.max(1, GW * (b - a)), 16 * (bottom - top))
+	end
+	Zone(slot.hotXP, 0, frac, 0, 1)
+	Zone(slot.hotDone, frac, r1, 0, 0.56)
+	Zone(slot.hotOpen, math.min(1, r1), r2, 0, 0.56)
+	Zone(slot.hotRest, frac, frac + rested / max, 0.56, 1)
+
+	-- Completed / Incomplete / Rested
+	local function Lane(cell, xp, color)
+		if xp > 0 then
+			cell.v:SetText(K(xp))
+			cell.v:SetTextColor(color[1], color[2], color[3])
+			cell.s:SetText(math.floor(xp / max * 100 + 0.5) .. "%")
+		else
+			cell.v:SetText("-")
+			cell.v:SetTextColor(DIM[1], DIM[2], DIM[3])
+			cell.s:SetText("")
+		end
+	end
+	Lane(panel.done, ready, ORANGE) Lane(panel.open, open, YELLOW) Lane(panel.rest, rested, BLUE)
+
+	-- XP/hour / vs average / With quests
+	panel.rate.v:SetText(rate and K(rate) or "-")
+	if rate and avg and avg > 0 then
+		local pct = math.floor((rate / avg - 1) * 100 + 0.5)
+		local up = pct >= 0
+		panel.vs.v:SetText((up and "+" or "-") .. math.abs(pct) .. "%")
+		panel.vs.v:SetTextColor((up and GOOD or BAD)[1], (up and GOOD or BAD)[2], (up and GOOD or BAD)[3])
+	else
+		panel.vs.v:SetText("-")
+		panel.vs.v:SetTextColor(DIM[1], DIM[2], DIM[3])
+	end
+	local after
+	if enough then
+		panel.withq.k:SetText("Level " .. (reachLevel + 1) .. " in")
+		after = rate and rate > 0 and of > 0 and (of - into) / rate * 3600 or nil
+	else
+		panel.withq.k:SetText("With quests")
+		after = rate and rate > 0 and (left - ready) / rate * 3600 or nil
+	end
+	panel.withq.v:SetText(after and Span(after) or "-")
+
+	-- Session / Average
+	panel.session.v:SetText(Span(seconds) .. "   +" .. K(sessionXP))
+	panel.average.v:SetText(avg and (K(avg) .. "/hr") or "-")
+	panel.avgText:SetText(avg and ("Average " .. K(avg)) or "")
+	panel.avgKey:SetWidth((panel.avgText:GetStringWidth() or 60) + 22)
+	panel.avgKey:SetShown(avg ~= nil)
+
+	-- the tooltips of the parts
+	panel.rightTip = function()
+		if enough then return "With quests", { { "Remaining", Big(left) }, { "Quests", "+" .. Big(ready) } }, { "Level " .. reachLevel, Big(into) .. " / " .. Big(of) } end
+		return "Time to level", { { "Remaining", Big(left) }, { "XP/hour", rate and K(rate) or "-" } }, { "Time", ttl and Span(ttl) or "-" }
+	end
+	panel.tips = {
+		xp = function() return "Experience", { { "Current", Big(cur) }, { "Needed", Big(max) } }, { "Remaining", Big(left) } end,
+		done = function() return "Completed quests", { { "Quests", tostring(nReady) }, { "XP", "+" .. Big(ready) } }, { "Of level", math.floor(ready / max * 100 + 0.5) .. "%" } end,
+		open = function() return "Incomplete quests", { { "Quests", tostring(nOpen) }, { "XP", "+" .. Big(open) } }, { "Of level", math.floor(open / max * 100 + 0.5) .. "%" } end,
+		rest = function() return "Rested", { { "Rested XP", Big(rested) }, { "Kill XP", "x2" } } end,
+		rate = function() return "XP/hour", { { "Session XP", Big(sessionXP) }, { "Played", Span(seconds) } } end,
+		vs = function()
+			if not (rate and avg) then return "vs average", { { "XP/hour", rate and (K(rate) .. "/hr") or "-" }, { "Average", avg and (K(avg) .. "/hr") or "-" } } end
+			return "vs average", { { "XP/hour", K(rate) .. "/hr" }, { "Average", K(avg) .. "/hr" } }, { "Difference", (rate >= avg and "+" or "-") .. K(math.abs(rate - avg)) }
+		end,
+		withq = function()
+			if enough then return "Time to level " .. (reachLevel + 1), { { "Remaining", Big(of - into) }, { "XP/hour", rate and K(rate) or "-" } }, { "Time", after and Span(after) or "-" } end
+			return "With quests", { { "Remaining", Big(left) }, { "Quests", "-" .. Big(ready) }, { "Left", Big(math.max(0, left - ready)) } }, { "Time to level", after and Span(after) or "-" }
+		end,
+		session = function() return "Session", { { "Played", Span(seconds) }, { "XP", Big(sessionXP) }, { "Away", away and "now" or "excluded" } }, { "XP/hour", rate and K(rate) or "-" } end,
+		avg = function()
+			local rows = {}
+			for l = math.max(1, level - 5), level - 1 do
+				local took = Took(rec, l)
+				if took then rows[#rows + 1] = { "Level " .. l .. "  " .. Span(took), K(XP_TO_LEVEL[l] / took * 3600) .. "/hr" } end
+			end
+			return "Average", rows, { avgLevels == 1 and "Last level" or ("Last " .. avgLevels .. " levels"), avg and (K(avg) .. "/hr") or "-" }
+		end,
+		pet = function() return panel.petTip and panel.petTip() end,
+	}
+
+	if light and panel.graph.tl then
+		-- (the second's tick: the numbers above; the graph's line is read again below only when its data moved)
+		local t = Rate and Rate.Played and Rate.Played()
+		if t and math.abs(t - panel.graph.tl.T) < 20 then return end
+	end
+
+	-- the graph's data, then what lies under it
+	panel.graph.tl = Timeline(s, rec)
+	if spanTo > math.max(MIN_SPAN, panel.graph.tl.T) then spanTo = math.max(MIN_SPAN, panel.graph.tl.T) end
+	if span > spanTo and spanTo == math.max(MIN_SPAN, panel.graph.tl.T) then span = spanTo end
+	local levelsIn = {}
+	for _, sp in ipairs(panel.graph.tl.spans) do if sp.t1 > panel.graph.tl.T - span then levelsIn[sp.level] = true end end
+	local y, x, rows = panel.afterGraph, PAD, 0
+	for _, c in ipairs(panel.alts) do
+		if rows < 2 or x + 60 <= W - PAD then
+			local has = false
+			for l in pairs(levelsIn) do if LevelRate(c.rec, l) then has = true break end end
+			local b = panel.chips.Get()
+			b.text:SetText(c.name .. "  " .. c.top)
+			local width = (b.text:GetStringWidth() or 60) + 24
+			if x + width > W - PAD and x > PAD then x, y = PAD, y + 24 end
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", x, -y)
+			b:SetWidth(width)
+			local on = altOn[c.guid] and has
+			local rgb = ClassRGB(c.class)
+			b.key:SetColorTexture(rgb[1], rgb[2], rgb[3], on and 1 or 0.45)
+			b.text:SetTextColor((on and C.white or C.dim)[1], (on and C.white or C.dim)[2], (on and C.white or C.dim)[3])
+			b.edge:SetColor(on and C.btnEdge or C.line)
+			b.bg:SetColorTexture(on and 0.14 or 0.05, on and 0.11 or 0.04, on and 0.07 or 0.035, 1)
+			b.click = function()
+				if not has then
+					-- nothing of this character in the stretch shown: it widens to where its levels are
+					altOn[c.guid] = true
+					local reachBack = panel.graph.tl.T
+					for _, sp in ipairs(panel.graph.tl.spans) do if LevelRate(c.rec, sp.level) then reachBack = math.min(reachBack, sp.t0) end end
+					spanTo = math.min(panel.graph.tl.T, (panel.graph.tl.T - reachBack) * 1.04)
+				else
+					altOn[c.guid] = not altOn[c.guid]
+				end
+				Paint()
+			end
+			x, rows = x + width + 4, rows + 1
+		end
+	end
+	panel.chips.Done()
+	if #panel.alts > 0 then y = y + 20 + 6 end
+	panel.rChips:ClearAllPoints()
+	panel.rChips:SetPoint("TOPLEFT", 0, -y)
+	panel.rChips:SetPoint("TOPRIGHT", 0, -y)
+	panel.kd:ClearAllPoints()
+	panel.kd:SetPoint("TOPLEFT", 0, -y)
+	y = y + 21 * 2 + 6
+	-- the pet (hunters)
 	local PetBar = ns.XPPetBar
 	local data = PetBar and PetBar.Data and PetBar.Data()
 	local _, class = UnitClass("player")
-	local show = class == "HUNTER" and UnitExists("pet") and data and (data.level or 0) > 0
-	pet:SetShown(show and true or false)
-	if not show then return false end
-	SetPortraitTexture(pet.portrait, "pet")
-	pet.name:SetText(data.name or NotSecret(UnitName("pet")) or "Pet")
-	pet.level:SetText("Level " .. data.level)
-	pet.family:SetText(NotSecret(UnitCreatureFamily("pet")) or "")
-	local frac = data.max and data.max > 0 and math.min(1, (data.cur or 0) / data.max) or 0
-	pet.fill:SetWidth(math.max(0.01, 230 * frac))
-	pet.xp:SetText(data.atMax and "Max for your level"
-		or (WHITE_HEX .. Big(data.cur or 0) .. "|r / " .. Big(data.max or 0) .. "  ·  " .. math.floor(frac * 100) .. "%"))
-	local rate = PetBar.Rate and PetBar.Rate()
-	local left = math.max(0, (data.max or 0) - (data.cur or 0))
-	local kill = PetBar.KillXP and PetBar.KillXP()
-	local cells = pet.cells
-	cells[1].k:SetText("XP per hour") cells[1].v:SetText(rate and rate > 0 and Short(rate) or "-")
-	cells[2].k:SetText("Level " .. (data.level + 1) .. " in") cells[2].v:SetText(rate and rate > 0 and not data.atMax and Span(left / rate * 3600) or "-")
-	cells[3].k:SetText("Kills to level") cells[3].v:SetText(kill and kill > 0 and not data.atMax and ("~" .. Big(math.ceil(left / kill))) or "-")
-	return true
-end
-
-function Paint(light)
-	if not panel then return end
-	local s = ns.XPBar and ns.XPBar.State and ns.XPBar.State() or {}
-	local _, class = UnitClass("player")
-	local className = NotSecret(UnitClass("player")) or ""
-	local level, cur, max = s.level or 0, s.cur or 0, math.max(1, s.max or 1)
-	panel.title:SetText(GOLD_HEX .. (NotSecret(UnitName("player")) or "") .. "|r  " .. WHITE_HEX .. "Level " .. level .. " " .. className .. "|r")
-	panel.now.text:SetText(tostring(level))
-	panel.next.text:SetText(tostring(level + 1))
-	-- the bar: your XP, rested after it
-	local w = panel.track:GetWidth() or (IN - 88)
-	local frac = math.min(1, cur / max)
-	panel.fill:SetWidth(math.max(0.01, w * frac))
-	local rested = math.min(1 - frac, (s.rested or 0) / max)
-	panel.rested:ClearAllPoints()
-	panel.rested:SetPoint("TOPLEFT", panel.track, "TOPLEFT", w * frac, 0)
-	panel.rested:SetPoint("BOTTOMLEFT", panel.track, "BOTTOMLEFT", w * frac, 0)
-	panel.rested:SetWidth(math.max(0.01, w * rested))
-	panel.rested:SetShown(rested > 0)
-	for i, t in ipairs(panel.ticks) do
-		t:ClearAllPoints()
-		t:SetPoint("TOPLEFT", panel.track, "TOPLEFT", math.floor(w * i / 20), 0)
-		t:SetPoint("BOTTOMLEFT", panel.track, "BOTTOMLEFT", math.floor(w * i / 20), 0)
+	local showPet = class == "HUNTER" and UnitExists("pet") and data and (data.level or 0) > 0
+	panel.pet:SetShown(showPet and true or false)
+	panel.rPet:SetShown(showPet and true or false)
+	if showPet then
+		panel.rPet:ClearAllPoints()
+		panel.rPet:SetPoint("TOPLEFT", 0, -y)
+		panel.rPet:SetPoint("TOPRIGHT", 0, -y)
+		panel.pet:ClearAllPoints()
+		panel.pet:SetPoint("TOPLEFT", 0, -(y + 3))
+		local petRate = PetBar.Rate and PetBar.Rate()
+		local petLeft = math.max(0, (data.max or 0) - (data.cur or 0))
+		panel.pet.k:SetText("Pet level " .. data.level)
+		panel.pet.v:SetText(petRate and petRate > 0 and (K(petRate) .. "/hr") or "-")
+		panel.petTip = function()
+			return "Pet", { { "Level", tostring(data.level) }, { "XP", Big(data.cur or 0) .. " / " .. Big(data.max or 0) }, { "XP/hour", petRate and petRate > 0 and K(petRate) or "-" } },
+				{ "Time to level", petRate and petRate > 0 and not data.atMax and Span(petLeft / petRate * 3600) or "-" }
+		end
+		y = y + 21 + 6
 	end
-	panel.pct:SetText(math.floor(frac * 100) .. "%")
-	local left = math.max(0, max - cur)
-	panel.have:SetText(WHITE_HEX .. Big(cur) .. "|r / " .. Big(max) .. " XP")
-	panel.left:SetText(WHITE_HEX .. Big(left) .. "|r XP to level " .. (level + 1))
-	-- Earned, Rested, the quest log
-	panel.earned.k:SetText("Earned")
-	panel.earned.v:SetText(Big(cur))
-	panel.earned.s:SetText(math.floor(frac * 100) .. "% of the level")
-	panel.restCell.k:SetText("Rested")
-	panel.restCell.v:SetText((s.rested or 0) > 0 and Big(s.rested) or "0")
-	panel.restCell.s:SetText((s.rested or 0) > 0 and "double XP from kills" or "none now")
-	local q = panel.quests
-	local ready, nReady, open, nOpen = s.ready or 0, s.nReady or 0, s.open or 0, s.nOpen or 0
-	local total, nAll = ready + open, nReady + nOpen
-	q.k:SetText("Your quest log, all done")
-	if nAll > 0 and total > 0 then
-		q.v:SetText("+" .. Big(total) .. " XP")
-		q.from:SetText(nAll == 1 and "from 1 quest" or ("from " .. nAll .. " quests"))
-		local share = left > 0 and math.min(1, total / left) or 1
-		q.fill:SetWidth(math.max(0.01, (q.bar:GetWidth() or 200) * share))
-		q.fill:Show()
-		q.s:SetText(share >= 1 and (WHITE_HEX .. "Enough|r for level " .. (level + 1))
-			or (WHITE_HEX .. math.floor(share * 100) .. "%|r of the " .. Big(left) .. " you need for level " .. (level + 1)))
-		q.ready:SetText(nReady > 0 and ((nReady == 1 and "1 of them" or (nReady .. " of them")) .. " ready to turn in now: +" .. Big(ready) .. " XP") or "")
-	else
-		q.v:SetText("-")
-		q.from:SetText(nAll > 0 and "no XP known for them" or "no quests in your log")
-		q.fill:Hide()
-		q.s:SetText("")
-		q.ready:SetText("")
-	end
-	-- the four numbers
-	local R = XPRate()
-	local rate = s.rate or (R and R.Rate())
-	local st = panel.stats
-	st[1].k:SetText("XP per hour")
-	if rate and rate > 0 then
-		st[1].v:SetText(Short(rate))
-		st[1].s:SetText("over the last 15 min") -- a change against the 15 min before showed +42173% after a quiet quarter (2026-11-30)
-	else
-		st[1].v:SetText("-")
-		st[1].s:SetText(rate and "no XP lately" or (R and R.After(R.WarmupLeft()) or ""))
-	end
-	st[2].k:SetText("Level " .. (level + 1) .. " in")
-	st[2].v:SetText(rate and rate > 0 and Span(left / rate * 3600) or "-")
-	if rate and rate > 0 and ready > 0 then
-		st[2].s:SetText(ready >= left and "now, with the ready quests" or (Span((left - ready) / rate * 3600) .. " with the ready quests"))
-	else st[2].s:SetText(Big(left) .. " XP to go") end
-	local played, thisLevel = nil, nil
-	if R then played, thisLevel = R.Played() end
-	st[3].k:SetText("On this level")
-	st[3].v:SetText(thisLevel and Span(thisLevel) or "-")
-	local me = R and R.History(MyGUID())
-	local prev = me and me[level - 1]
-	st[3].s:SetText(type(prev) == "table" and prev.took and (("level %d took %s"):format(level - 1, Span(prev.took))) or "")
-	st[4].k:SetText("Played")
-	st[4].v:SetText(played and Span(played) or "-")
-	local session = R and R.Session and R.Session()
-	st[4].s:SetText(session and session > 0 and ("this session " .. Span(session)) or "")
-	if not light then PaintChart() end
-	local petShown = PaintPet()
-	panel:SetHeight(panel.petY + (petShown and (66 + 14) or 6))
+	panel:SetHeight(HEAD + y + 2)
+	Render()
 end
 
 --------------------------------------------------------------------------------
@@ -1008,9 +1128,31 @@ function XO.SetWanted(on, from)
 				if not On() or button ~= "LeftButton" then return end
 				pinned = not pinned
 				if pinned then Show() end
-				if panel and panel:IsShown() then Paint(true) end
+				if panel and panel:IsShown() then Paint() end
 			end))
 		end
 		C_Timer.After(HOVER_WAIT, Guard(function() if wanted then Show() end end))
 	end
 end
+
+-- Opens the window and keeps it open (as a click on the bar does), or closes it: for a key, and the window simulator,
+-- whose page has no XP bar to point at.
+function XO.Toggle()
+	if panel and panel:IsShown() and not closing then XO.Close(true) return end
+	pinned = true
+	Show()
+end
+SpookieUI_ToggleLeveling = Guard(function() XO.Toggle() end)
+
+-- For the harness and the simulator: the stretch shown (seconds), set at once; what the graph drew.
+function XO.SetSpanForTest(seconds)
+	span, spanTo = seconds, seconds
+	if panel and panel:IsShown() then Paint() end
+end
+-- A stand-in for the XP bar's numbers ({ level, cur, max, rested, ready, nReady, open, nOpen }; nil: the bar's own again).
+function XO.SetStateForTest(state)
+	sample = state
+	if panel and panel:IsShown() then Paint() end
+end
+function XO.SetAltForTest(guid, on) altOn[guid] = on and true or nil if panel and panel:IsShown() then Paint() end end
+function XO.TimelineForTest(state, rec) return Timeline(state, rec) end

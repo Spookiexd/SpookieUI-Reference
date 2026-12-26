@@ -886,6 +886,27 @@ local function Sources()
 	local loot = ns.DungeonLoot
 	local wingRange = loot and loot.WingRange or {}
 	local seenQuest = {}
+	-- The open raids (0.99.525, the user's yes of 2026-12-15; Data/RaidLoot.lua: open): their drops count as a dungeon's do,
+	-- unless the tree menu's "..." is off. Tokens carry no stats: the set pieces they buy are not weighed.
+	local db = DB()
+	for _, raid in ipairs(loot and loot.Raids and (not db or db.forMeRaids ~= false) and loot.Raids() or {}) do
+		local data = raid.open and loot.Roster and ns.Data.RaidLoot and ns.Data.RaidLoot[raid.key]
+		for _, entry in ipairs(data and loot.Roster(data) or {}) do
+			local key = "d:" .. raid.key
+			if not srcs[key] then
+				srcs[key] = { key = key, kind = "dungeon", name = raid.name, dungeon = raid, range = { raid.min, raid.max }, quests = {}, short = raid.name }
+			end
+			for _, item in ipairs(entry.items or {}) do
+				if type(item.id) == "number" and not item.quest and not item.token then
+					local mob = entry.kind == "drops" and not entry.shared and type(item.mobs) == "table" and item.mobs[1] or nil
+					local who = entry.kind ~= "drops" and entry.rec and entry.rec.name or entry.shared and "Several bosses" or mob and mob.name or "Any mob inside"
+					Add(item.id, key, who, false, math.max(0, raid.min - 5), nil,
+						{ entryIndex = entry.index, dungeonKey = raid.key, raid = true, whoKind = entry.kind ~= "drops" and entry.kind or entry.shared and "boss" or "mob",
+							display = entry.rec and entry.rec.display, chance = entry.kind ~= "drops" and item.chance or nil, dataName = item.name })
+				end
+			end
+		end
+	end
 	for index, dungeon in ipairs(G.All()) do
 		-- A dungeon not open yet (Forever's "Soon", Data/Forever.lua open = false) offers nothing: its known drops
 		-- stay on its Loot tab only.
@@ -1621,6 +1642,15 @@ function SetShow(panel, key)
 	Kit.Draw(panel, "filter")
 end
 
+-- "Raid drops" (0.99.525): the open raids' loot among the upgrades.
+function Kit.RaidsOn() local db = DB() return not db or db.forMeRaids ~= false end
+function Kit.SetRaids(panel, on)
+	local db = DB()
+	if db then db.forMeRaids = on and true or false end
+	ForMe.Invalidate()
+	Kit.Draw(panel, "filter")
+end
+
 -- The weights override (nil = from talents); the line's text changes at once, the rows in place.
 function SetSpec(panel, tab)
 	local db = DB()
@@ -1677,12 +1707,13 @@ function GoThere(panel, u)
 		local c = u.cand
 		local loot = ns.DungeonLoot
 		-- The Dungeon loot tab turned off: nowhere to go (the row's tooltip says how to turn it on); nothing changed.
-		if not (c and c.dungeonIndex and loot and loot.Reveal) or not (K.LootOn and K.LootOn()) then
+		local raid = c and c.raid and loot and loot.OpenOn
+		if not (c and (c.dungeonIndex or raid) and loot and loot.Reveal) or not (K.LootOn and K.LootOn()) then
 			ForMe.lastGo = { kind = "none" }
 			return
 		end
 		loot.Reveal(S.dungeon, c.entryIndex, c.wing, u.id)
-		K.GoTo(finder, "loot", c.dungeonIndex)
+		if raid then loot.OpenOn(finder, S.dungeon.key) else K.GoTo(finder, "loot", c.dungeonIndex) end
 		local row = loot.MarkItem and loot.MarkItem(panel, u.id)
 		ForMe.lastGo = { kind = "loot", dungeon = S.dungeon.key, item = u.id, row = row ~= nil }
 	elseif S.kind == "quest" then

@@ -22,7 +22,18 @@
 --     While carried: RATE seconds between ticks (5 a second - the pins pass smoothly at half a walk's cost), each tick
 --     calls every layer with shared = true (the view read once in the frame: RaresMinimap.lua FrameView). When it
 --     ends: each layer once more with ended = true (the pins where you landed).
+-- The glide (2026-12-21, the user's video Wow_EDa5QesUHO.mp4: "..." - measured, a pin
+--   stood still 2-3 frames and jumped 2-3 px, every third frame at 30 fps = these 10 redraws a second): between
+--   redraws each layer's frame is moved, every frame, by how far you went since its pins were drawn (T.Anchor, which
+--   every layer calls with the view it drew from). One move per layer and frame, no pin touched: the pins slide with
+--   the map; the redraws (what is in reach, the rim) keep their pace. With Rotate Minimap the move turns as the pins
+--   did, and turning redraws every frame (a turn cannot be slid). A pin held at the rim (pin.edge, its place in pin.x,
+--   pin.y: rares, books) is moved back as far, so it stays on the rim. The route line is not slid: it starts at you.
+--   (Review 2026-12-21: sliding it moved its start off your arrow.)
 -- The facing is read by each redraw, so a turning minimap (Rotate Minimap) turns with the flight too.
+-- In a battleground, dungeon or arena it rests (2026-12-16): every layer's walk() already said no there (all they draw is
+--   out in the world), so nothing was drawn, but each start and stop of a walk still asked all six and looked for a dock.
+--   Inside, only the loading screen out is listened for; after it everything starts as after any loading screen.
 -- Off is free: the driver's events are registered only while some minimap layer is on (each layer's on(), asked again
 -- by T.Refresh from the layer's own refresh); with none on nothing listens, looks or ticks.
 
@@ -49,11 +60,14 @@ local events = CreateFrame("Frame")
 local taxi, carried, moving, turning, movedSince = false, false, false, false, false
 local ride = false -- the carried ticks run
 local armed = false -- the events are registered (some layer is on)
+local resting = false -- inside an instance: only the loading screen is listened for
 local watcher -- the 1-second look near a dock
 local last = {} -- the place at the last look: continent, north, west, the time it was last different (at), since when
 -- no place could be read on a ride (blind)
 local blindLooks = 0 -- the 1-second look's looks without two places to compare
 local ticks, walks = 0, 0 -- docs/harness
+local glides = 0 -- frames the layers were slid (docs/harness, /spookie probe minimap)
+local anchored = {} -- [layer frame] = the view its pins were drawn from: continent, north, west, yards to units, turn
 
 -- A layer: fn(shared, ended, carriedTick) - shared: a tick (read the frame's view); ended: the ride or the walk is
 -- over, one redraw where you are; carriedTick: the tick of a ride (else of a walk). opts (all optional):
@@ -123,6 +137,74 @@ local function NearDock()
 end
 
 local function Running() return driver:GetScript("OnUpdate") ~= nil end
+
+-- A layer's frame over the minimap, moved by dx, dy (its size stays the minimap's).
+local function Slide(frame, dx, dy)
+	if frame.spookieGlideX == dx and frame.spookieGlideY == dy then return end
+	frame.spookieGlideX, frame.spookieGlideY = dx, dy
+	frame:ClearAllPoints()
+	frame:SetPoint("TOPLEFT", Minimap, "TOPLEFT", dx, dy)
+	frame:SetPoint("BOTTOMRIGHT", Minimap, "BOTTOMRIGHT", dx, dy)
+end
+
+-- A layer drew its pins from this view: its frame back over the minimap, the view kept for the glide.
+function T.Anchor(frame, v, pins)
+	if not (frame and v) then return end
+	local a = anchored[frame]
+	if not a then a = {} anchored[frame] = a end
+	a.c, a.north, a.west, a.upy, a.rotate, a.cos, a.sin = v.continent, v.north, v.west, v.unitsPerYard, v.rotate, v.cos, v.sin
+	a.pins = pins -- (the layer's own pin list: the rim pins' and the readout's, /spookie minimapcheck)
+	-- Each pin's art off the whole-pixel grid (once a pin): the minimap's ground slides between pixels, and art held to
+	-- whole pixels steps a pixel at a time beside it - the vibration the user still saw after the glide (2026-12-22).
+	for _, pin in ipairs(pins or {}) do
+		if not pin.spookieSmooth then
+			pin.spookieSmooth = true
+			for _, region in ipairs({ pin:GetRegions() }) do
+				if region.SetSnapToPixelGrid then pcall(region.SetSnapToPixelGrid, region, false) end
+				if region.SetTexelSnappingBias then pcall(region.SetTexelSnappingBias, region, 0) end
+			end
+		end
+	end
+	-- (a rim pin moved back by the glide: its layer is redrawing it now, from its own pin.x, pin.y)
+	for _, pin in ipairs(pins or {}) do
+		if pin.spookieRimX then pin.x, pin.y, pin.spookieRimX, pin.spookieRimY = nil, nil, nil, nil end
+	end
+	Slide(frame, 0, 0)
+end
+
+-- Every frame while you move or are carried: each shown layer slid by how far you went since it was drawn. The pins'
+-- own math (RaresMinimap.lua Project): a point's x is (your west - its west) yards, y (its north - your north), turned
+-- with the facing; so moving by (dn, dw) moves every pin by (dw, -dn), turned the same way.
+local function Glide()
+	local Nav = ns.Nav
+	local c, north, west
+	if Nav and Nav.PlayerWorldPosition then c, north, west = Nav.PlayerWorldPosition() end
+	if issecretvalue(c) or issecretvalue(north) or issecretvalue(west) or type(north) ~= "number" or type(west) ~= "number" then c = nil end
+	glides = glides + 1
+	for frame, a in pairs(anchored) do
+		if frame:IsShown() then
+			if c and c == a.c and a.upy then
+				local dx, dy = (west - a.west) * a.upy, (a.north - north) * a.upy
+				if a.rotate then dx, dy = dx * a.cos + dy * a.sin, dy * a.cos - dx * a.sin end
+				Slide(frame, dx, dy)
+				-- pins at the rim stay on it: moved back as far as their layer went
+				for _, pin in ipairs(a.pins or {}) do
+					if pin.edge and pin:IsShown() then
+						local bx, by = pin.spookieRimX or pin.x, pin.spookieRimY or pin.y
+						if type(bx) == "number" and type(by) == "number" then
+							-- (the layer's own pin.x cleared: its next placing anchors afresh, not "unchanged")
+							pin.spookieRimX, pin.spookieRimY, pin.x, pin.y = bx, by, nil, nil
+							pin:ClearAllPoints()
+							pin:SetPoint("CENTER", frame, "CENTER", bx - dx, by - dy)
+						end
+					end
+				end
+			else
+				Slide(frame, 0, 0)
+			end
+		end
+	end
+end
 
 local function Notify(shared, ended)
 	for i = 1, #layers do layers[i].fn(shared, ended, true) end
@@ -197,7 +279,8 @@ local function WalkTick(elapsed)
 			any = true
 			layer.walked = true
 			layer.clock = layer.clock + elapsed
-			if layer.clock >= layer.every then
+			-- (turning with Rotate Minimap: every frame - the glide cannot turn the pins)
+			if layer.clock >= (turning and 0 or layer.every) then
 				layer.clock = 0
 				layer.fn(true, false, false)
 			end
@@ -210,6 +293,7 @@ end
 
 local function Tick(self, elapsed)
 	elapsed = elapsed or 0
+	if next(anchored) then Glide() end
 	if not ride then
 		if moving or turning then WalkTick(elapsed) else Drive() end
 		return
@@ -308,7 +392,38 @@ local GuardedCheckTaxi = Guard(CheckTaxi)
 local EVENTS = { "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "PLAYER_STARTED_MOVING", "PLAYER_STOPPED_MOVING",
 	"PLAYER_STARTED_TURNING", "PLAYER_STOPPED_TURNING", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }
 
+local function InInstance()
+	local inside = IsInInstance and IsInInstance()
+	if issecretvalue(inside) then return true end
+	return inside and true or false
+end
+
+-- Everything stopped and forgotten (no layer on, or an instance).
+local function Forget()
+	StopWatch()
+	glance = glance + 1
+	taxi, carried, moving, turning, movedSince, ride = false, false, false, false, false, false
+	if Running() then driver:SetScript("OnUpdate", nil) end
+	for i = 1, #layers do layers[i].walked = false end
+	last = {}
+end
+
+-- The events as the state asks: none with no layer on, the loading screen alone inside an instance, else all.
+local function Arm()
+	events:UnregisterAllEvents()
+	if not armed then return end
+	for _, event in ipairs(EVENTS) do
+		if (not resting or event == "PLAYER_ENTERING_WORLD") and C_EventUtils.IsEventValid(event) then events:RegisterEvent(event) end
+	end
+end
+
 events:SetScript("OnEvent", Guard(function(_, event)
+	if event == "PLAYER_ENTERING_WORLD" and InInstance() ~= resting then
+		resting = not resting
+		if resting then Forget() end
+		Arm()
+	end
+	if resting then return end
 	if event == "PLAYER_CONTROL_LOST" or event == "PLAYER_CONTROL_GAINED" then
 		CheckTaxi()
 		-- UnitOnTaxi may follow the event a moment later
@@ -352,22 +467,16 @@ function T.Refresh()
 	end
 	if on ~= armed then
 		armed = on
-		events:UnregisterAllEvents()
-		if on then
-			for _, event in ipairs(EVENTS) do
-				if C_EventUtils.IsEventValid(event) then events:RegisterEvent(event) end
-			end
+		resting = InInstance()
+		Arm()
+		if on and not resting then
 			moving, turning, movedSince = IsPlayerMoving and IsPlayerMoving() == true or false, false, false
 			CheckTaxi() -- a layer turned on in the air
 		else
-			StopWatch()
-			taxi, carried, moving, turning, movedSince, ride = false, false, false, false, false, false
-			if Running() then driver:SetScript("OnUpdate", nil) end
-			for i = 1, #layers do layers[i].walked = false end
-			last = {}
+			Forget()
 		end
 	end
-	Drive()
+	if not resting then Drive() end
 end
 
 -- Whether a layer's walking redraws run now (MapExtras' MinimapRunning, the harness).
@@ -377,8 +486,92 @@ end
 
 -- docs/harness/fixes0802.lua, guideidle.lua
 function T.StateForTest()
-	return { running = Running(), taxi = taxi, carried = carried, watching = watcher ~= nil, ticks = ticks, walks = walks,
-		driver = driver, events = events, listeners = #layers, armed = armed, ride = ride, moving = moving,
+	return { running = Running(), taxi = taxi, carried = carried, watching = watcher ~= nil, ticks = ticks, walks = walks, glides = glides, anchored = anchored,
+		driver = driver, events = events, listeners = #layers, armed = armed, ride = ride, moving = moving, resting = resting,
 		RATE = RATE, WATCH = WATCH, STILL_FOR = STILL_FOR, WALK = WALK, BLIND_FOR = BLIND_FOR, BLIND_LOOKS = BLIND_LOOKS }
 end
 T.LookForTest = Look
+-- /spookie minimapcheck (2026-12-21): a line under the minimap with the yards to the nearest quest giver and mailbox
+-- pin of ours, and the minimap's radius - the ruler for where the game's own icons of those kinds appear (they are not
+-- readable by an addon; the user walks away until the game's icon goes and reads the yards). Read from our own pins:
+-- each one's place on its layer plus the layer's glide, in yards through the layer's scale.
+local readout
+-- While the check shows, our quest giver and mailbox pins are hidden (alpha 0, still placed and counted): every "!" and
+-- mailbox left on the minimap is the game's own, so the user sees which one goes (the user 2026-12-21: two "!" side by
+-- side, "you don't know which one it is").
+local function Measured(a)
+	for _, pin in ipairs(a.pins or {}) do
+		if (pin.spot and pin.spot.kind == "mail") or (pin.data and pin.data.offers) then return true end
+	end
+	return false
+end
+local function HideOurs(hide)
+	for frame, a in pairs(anchored) do
+		if hide and Measured(a) then frame:SetAlpha(0) frame.spookieCheckHidden = true
+		elseif not hide and frame.spookieCheckHidden then frame:SetAlpha(1) frame.spookieCheckHidden = nil end
+	end
+end
+local function Nearest()
+	local best = {}
+	for frame, a in pairs(anchored) do
+		if frame:IsShown() and a.upy and a.upy > 0 then
+			local fx, fy = frame.spookieGlideX or 0, frame.spookieGlideY or 0
+			for _, pin in ipairs(a.pins or {}) do
+				local kind = pin:IsShown() and (pin.spot and pin.spot.kind == "mail" and "mailbox" or (pin.data and pin.data.offers and "quest giver")) or nil
+				if kind then
+					local _, _, _, x, y = pin:GetPoint(1)
+					if type(x) == "number" and type(y) == "number" then
+						local yards = math.sqrt((x + fx) ^ 2 + (y + fy) ^ 2) / a.upy
+						if not best[kind] or yards < best[kind] then best[kind] = yards end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+local function ReadoutText()
+	local best = Nearest()
+	local MM = ns.RaresMinimap
+	local v = MM and MM.View and MM.View()
+	local parts = {}
+	for _, kind in ipairs({ "quest giver", "mailbox" }) do
+		parts[#parts + 1] = kind .. " " .. (best[kind] and math.floor(best[kind] + 0.5) .. " yd" or "-")
+	end
+	local zoom = Minimap.GetZoom and Minimap:GetZoom()
+	parts[#parts + 1] = "minimap radius " .. (v and math.floor(v.yards + 0.5) .. " yd" or "?") .. " (zoom " .. tostring(zoom) .. ")"
+	return "Ours hidden. Nearest of ours: " .. table.concat(parts, " | ")
+end
+function T.Readout()
+	if not readout then
+		readout = CreateFrame("Frame", nil, UIParent)
+		readout:SetSize(460, 32)
+		readout:SetPoint("TOPRIGHT", Minimap, "BOTTOMRIGHT", 0, -28)
+		readout.text = readout:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		readout.text:SetAllPoints()
+		readout.text:SetJustifyH("RIGHT")
+		readout.clock = 0
+		readout:SetScript("OnUpdate", Guard(function(self, elapsed)
+			self.clock = self.clock + elapsed
+			if self.clock < 0.1 then return end
+			self.clock = 0
+			HideOurs(true)
+			self.text:SetText(ReadoutText())
+		end))
+		readout:Hide()
+	end
+	readout:SetShown(not readout:IsShown())
+	HideOurs(readout:IsShown())
+	if readout:IsShown() then readout.text:SetText(ReadoutText()) end
+	return readout:IsShown()
+end
+ns.Slash.Register("minimapcheck", function()
+	local on = Guard(T.Readout)()
+	ns.Print(on and "Minimap check on: SpookieUI's quest giver and mailbox icons are hidden, so every one you see is the game's. The line under the minimap gives the yards to ours. Walk away from one until the game's icon goes, and note the yards. /spookie minimapcheck again turns it off."
+		or "Minimap check off.")
+end, "yards to our nearest quest giver and mailbox on the minimap (to measure where the game's icons show)")
+
+-- docs/harness/minimapglide.lua
+T.GlideForTest = Glide
+T.ReadoutTextForTest = ReadoutText
+function T.ForgetForTest(frame) anchored[frame] = nil end

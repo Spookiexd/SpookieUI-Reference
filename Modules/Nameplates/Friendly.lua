@@ -385,7 +385,7 @@ local RACE_Y = {
 	["Scourge:2"] = 8, ["Scourge:3"] = 8,
 	["Skyborne:2"] = 10, ["Skyborne:3"] = 16, -- the user's own profile (upload 2026-11-25 22:56)
 	["Tauren:2"] = 1,
-	["Troll:2"] = 3, ["Troll:3"] = 3, -- the user: "troll på 3"
+	["Troll:2"] = 3, ["Troll:3"] = 3, -- the user: "..."
 }
 local function RaceKey(unit)
 	if not unit then return nil end
@@ -681,11 +681,15 @@ local TITLES = {
 	-- trainer: "Hunter Trainer", "Herbalism Trainer"). Short words only as whole words (%f frontiers).
 	SERVICES = {
 		{ "trainer$", true }, { "^weapon master$", "Weapon Trainer" },
+		-- a profession's supplier in its own words ("Cooking Supplier": the user 2026-12-18, "...")
+		{ "supplier$", true },
 		{ "innkeeper", "Innkeeper" },
 		{ "flight master", "Flight Master" }, { "wind rider master", "Flight Master" }, { "gryphon master", "Flight Master" },
 		{ "hippogryph master", "Flight Master" }, { "bat handler", "Flight Master" },
 		{ "stable ?master", "Stable Master" }, { "banker", "Bank" }, { "auctioneer", "Auction House" },
-		{ "guild master", "Guild Master" }, { "tabard", "Tabards" }, { "battlemaster", "Battlemaster" },
+		{ "guild master", "Guild Master" }, { "tabard", "Tabards" },
+		-- the game's own words, which battleground ("Darkspear Islands Battlemaster": the user 2026-12-19, "...")
+		{ "battlemaster", true },
 		{ "spirit healer", "Spirit Healer" },
 		{ "general goods", "Goods" }, { "general supplies", "Goods" },
 		{ "trade supplies", "Trade Supplies" }, { "trade goods", "Trade Supplies" }, { "supplies$", "Trade Supplies" },
@@ -704,11 +708,13 @@ local TITLES = {
 -- The line a tooltip title gives (TITLES), or nil.
 function TITLES.Service(title)
 	if type(title) ~= "string" or title == "" then return nil end
+	local original = title
 	local ranked = false
 	for _, rank in ipairs(TITLES.RANKS) do
 		if title:sub(1, #rank) == rank then title, ranked = title:sub(#rank + 1), true break end
 	end
-	if ranked and TITLES.CRAFTS[title] then return TITLES.CRAFTS[title] .. " Trainer" end
+	-- (the game's own words, rank and all: "Expert Leatherworker" - the user 2026-12-18, "..."; it read "Leatherworking Trainer" before)
+	if ranked and TITLES.CRAFTS[title] then return original end
 	local lower = title:lower()
 	for _, rule in ipairs(TITLES.SERVICES) do
 		if lower:find(rule[1]) then return rule[2] == true and title or rule[2] end
@@ -741,7 +747,11 @@ local function RoleOf(unit)
 	local okN, name = pcall(UnitName, unit)
 	name = okN and ns.Plain(name, "string")
 	if not name then return nil end
-	return RoleIndex()[name] or TooltipTitle(unit, name)
+	local known = RoleIndex()[name]
+	-- a trainer the place list names: the game's title when it says the rank ("Expert Leatherworker" over "Leatherworking
+	-- Trainer", the user 2026-12-18)
+	if known and (known:find("Trainer$") or known == "Battlemaster") then return TooltipTitle(unit, name) or known end
+	return known or TooltipTitle(unit, name)
 end
 F.RoleOf = RoleOf -- docs/harness
 

@@ -89,7 +89,12 @@ end
 -- `window` record. The friends list and the recent layers of the old bar are gone from here (LayerFriends still runs:
 -- Hop is /spookie hop and the guild's numbers).
 
-local BAR_W, BAR_H, BTN_W, BTN_H = 142, 26, 92, 22
+-- v4 (2026-12-18, the user's pick of the sketch in Expressway): 220 x 34, Astral Recall in a ring at the left, the red
+-- button, then two lines that say where the swap stands - "1 swap / this hour", "Searching... / 12 asked", "Invite /
+-- accept it", "Moved / leaving in 4" over a gold line that runs out, "12 min / until next swap".
+local BAR_W, BAR_H, BTN_W, BTN_H, RING = 220, 34, 92, 22, 26
+local EXPRESSWAY = "Interface\\AddOns\\SpookieUI\\Media\\Fonts\\Expressway.ttf"
+local WHITE, GREY, GOLD, GOOD = { 0.95, 0.95, 0.95 }, { 0.62, 0.62, 0.62 }, { 1, 0.82, 0 }, { 0.3, 0.85, 0.38 }
 LP.BAR_W, LP.BAR_H = BAR_W, BAR_H
 local BAD = { 1, 0.45, 0.40 }
 
@@ -110,20 +115,60 @@ function LP.ButtonState()
 	local asking, phase = L.Asking()
 	if asking then return "Stop", "stop", true, false end
 	if phase == "invited" then return "Stop", "stop", true, true end
+	-- (moved, Leave after a swap on: the seconds left, 5 4 3 2 1 - the user, 2026-12-18; a click leaves at once)
+	local leaveIn = phase == "moved" and L.LeaveIn and L.LeaveIn()
+	if leaveIn then return "Leave now", "leave", true, false end
 	if (phase == "joined" or phase == "moved") and IsInGroup() then return "Leave group", "leave", true, false end
 	if L.Blocked() then return "Swap", nil, false, false end
 	return "Swap", "swap", true, false
 end
 
--- The count beside the button: the swaps made in this zone's hour where layer numbers are private, else the shared
--- number. 0.99.448: no "/10" - the game moved the player past ten (report 20261208-074428); light red only while the
--- game's own refusal holds the zone (L.Held).
-local function Count()
+-- What blocks Swap, in the few words the small line holds (the whole sentence is in the tooltip).
+local SHORT = { off = "Layer is off", dormant = "LayerSwap swaps", instance = "in an instance", combat = "after the fight",
+	nozone = "no zone here", group = "leave your group", refresh = "world refreshing", taxi = "when you land",
+	refused = "whispers refused" }
+
+-- The two lines beside the button: big, its colour, small, its colour, and the gold line's share (0-1) while the host's
+-- group is left by itself, else nil.
+function LP.Lines()
 	local L = Layer()
-	if L.Private() then
-		return tostring(L.MovesUsed()), (L.Held())
+	local asking, phase = L.Asking()
+	if asking then
+		local sent, hosts = L.AskCounts()
+		local small = "this zone"
+		if phase ~= "who" and sent then
+			small = ("%d asked"):format(sent)
+			if hosts and hosts > 0 then small = small .. (" \194\183 %d %s"):format(hosts, hosts == 1 and "host" or "hosts") end
+		end
+		return "Searching...", WHITE, small, GREY
 	end
-	return L.Key() or "?", false
+	if phase == "invited" then return "Invite", GOLD, "accept it", GOLD end
+	-- (0.99.624: a Swap pressed inside the gap between two searches - the seconds until the next one can start)
+	local wait = L.WaitLeft and L.WaitLeft()
+	if wait then return ("Ready in %d"):format(math.max(1, math.ceil(wait))), WHITE, "between searches", GREY end
+	if phase == "joined" and IsInGroup() then return "Moving", WHITE, "in the host's group", GREY end
+	if phase == "moved" then
+		local left = L.LeaveIn and L.LeaveIn()
+		local big = "|A:common-icon-checkmark:12:12|a Moved"
+		if left then
+			return big, GOOD, ("leaving in %d"):format(math.max(1, math.ceil(left))), GREY, math.min(1, left / L.LIMITS.LEAVE_AFTER)
+		end
+		if IsInGroup() then return big, GOOD, "leave when ready", GREY end
+	end
+	local held, left = false, 0
+	if L.Private() then held, left = L.Held() end
+	if held then return ("%d min"):format(math.max(1, math.ceil(left / 60))), BAD, "until next swap", GREY end
+	local big
+	if L.Private() then
+		local used = L.MovesUsed()
+		big = used == 1 and "1 swap" or ("%d swaps"):format(used)
+	else
+		big = "Layer " .. (L.Key() or "?")
+	end
+	local why
+	if L.Running() then why = L.Blocked() else why = L.Dormant() and "dormant" or "off" end
+	if why and SHORT[why] then return big, WHITE, SHORT[why], GREY end
+	return big, WHITE, L.Private() and "this hour" or "your layer", GREY
 end
 
 local function Tip(owner)
@@ -151,16 +196,36 @@ local function Tip(owner)
 	GameTooltip:Show()
 end
 
+local countdown -- a tick a tenth of a second while the leave counts down, so each second shows on time
 local function Draw(force)
 	if not (win and (force or win:IsShown())) then return end
+	-- (and while the seconds between two searches count down after a press inside them, L.WaitLeft - 0.99.624)
+	local function Counting()
+		local L = Layer()
+		return (L.LeaveIn and L.LeaveIn()) or (L.WaitLeft and L.WaitLeft())
+	end
+	if not countdown and Counting() then
+		countdown = C_Timer.NewTicker(0.1, Guard(function()
+			if not (win and win:IsShown() and Counting()) then countdown:Cancel() countdown = nil end
+			LP.Draw()
+		end))
+	end
 	local label, action, enabled, glow = LP.ButtonState()
 	win.swap:SetText(label)
+	-- (when the button's meaning last changed: a press right after it was meant for what it said before, Act)
+	if win.swap.action ~= action then win.swap.actionAt = GetTime() end
 	win.swap.action = action
 	win.swap:SetEnabled(enabled)
 	for _, t in ipairs(win.glow) do t:SetShown(glow) end
-	local text, full = Count()
-	win.count:SetText(text)
-	if full then win.count:SetTextColor(BAD[1], BAD[2], BAD[3]) else win.count:SetTextColor(Rail().White()) end
+	local big, bc, small, sc, share = LP.Lines()
+	win.big:SetText(big) win.big:SetTextColor(bc[1], bc[2], bc[3])
+	win.small:SetText(small) win.small:SetTextColor(sc[1], sc[2], sc[3])
+	if share then
+		win.drain:SetWidth(math.max(1, (BAR_W - 2) * share))
+		win.drain:Show()
+	else
+		win.drain:Hide()
+	end
 	if GameTooltip:IsOwned(win) or GameTooltip:IsOwned(win.swap) then Tip(GameTooltip:GetOwner()) end
 end
 LP.Draw = Draw
@@ -176,8 +241,19 @@ local function Place()
 	end
 end
 
+-- 0.99.624 (report 20261224-050041, fifteen presses in ten seconds: the trace's ask of 05:00:37 ended "stopped" 0.2 s
+-- after it began - the press after the one that started it landed on the same button, by then saying Stop): a press
+-- within FLIP_GUARD seconds of the button changing what it does, or within BURST seconds of the press before it, never
+-- stops (presses in a row are one wish: swap).
+local FLIP_GUARD, BURST = 0.8, 1.5
+LP.FLIP_GUARD, LP.BURST = FLIP_GUARD, BURST
 local function Act(action)
 	local L = Layer()
+	local button = win and win.swap
+	local now = GetTime()
+	local at, last = button and button.actionAt, button and button.lastPress
+	if button then button.lastPress = now end
+	if action == "stop" and ((at and now - at < FLIP_GUARD) or (last and now - last < BURST)) then return end
 	if action == "swap" then L.Swap()
 	elseif action == "stop" then L.Stop()
 	elseif action == "leave" then if IsInGroup() then pcall(C_PartyInfo.LeaveParty) end end
@@ -216,16 +292,35 @@ local function Build()
 	win:SetScript("OnEnter", Guard(function(self) Tip(self) end))
 	win:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	win:Hide()
-	-- the faint box
+	-- the box: dark ink, a grey 1-unit edge
 	win.back = win:CreateTexture(nil, "BACKGROUND")
 	win.back:SetAllPoints()
-	win.back:SetColorTexture(0.035, 0.035, 0.07, 0.55)
+	win.back:SetColorTexture(0.03, 0.03, 0.055, 0.86)
 	win.edge = R.Edge(win, "BORDER")
-	R.EdgeColor(win.edge, 0.5, 0.5, 0.5, 0.45)
-	-- the button: Swap / Stop / Leave group
+	R.EdgeColor(win.edge, 0.5, 0.5, 0.5, 0.55)
+	-- Astral Recall in a ring
+	win.ring = ns.Widgets.RingIcon(win, RING)
+	win.ring:SetPoint("LEFT", 4, 0)
+	win.ring:SetIcon(ICON)
+	win.ring:EnableMouse(false)
+	-- the button: Swap / Stop / Leave now / Leave group, its words in Expressway (own font objects, so a grey button
+	-- keeps the font)
 	win.swap = ns.Widgets.PanelAnswerButton(win, "Swap", nil, true)
 	win.swap:SetSize(BTN_W, BTN_H)
-	win.swap:SetPoint("LEFT", 2, 0)
+	win.swap:SetPoint("LEFT", win.ring, "RIGHT", 6, 0)
+	if win.swap.SetNormalFontObject and CreateFont then
+		local function Face(name, c)
+			local f = CreateFont(name)
+			f:SetFont(EXPRESSWAY, 13, "")
+			f:SetTextColor(c[1], c[2], c[3])
+			f:SetShadowColor(0, 0, 0, 1)
+			f:SetShadowOffset(1, -1)
+			return f
+		end
+		win.swap:SetNormalFontObject(Face("SpookieUILayerButtonFont", GOLD))
+		win.swap:SetHighlightFontObject(Face("SpookieUILayerButtonFontHi", { 1, 1, 1 }))
+		if win.swap.SetDisabledFontObject then win.swap:SetDisabledFontObject(Face("SpookieUILayerButtonFontOff", { 0.5, 0.5, 0.5 })) end
+	end
 	win.swap:RegisterForClicks("LeftButtonUp")
 	win.swap:SetScript("OnClick", Guard(function(self)
 		Act(self.action)
@@ -238,12 +333,29 @@ local function Build()
 	win.glow = R.Edge(win.swap, "OVERLAY")
 	R.EdgeColor(win.glow, 1, 0.82, 0, 1)
 	for _, t in ipairs(win.glow) do t:Hide() end
-	-- the count
-	win.count = R.Font(win, "GameFontHighlight")
-	win.count:SetPoint("LEFT", win.swap, "RIGHT", 6, 0)
-	win.count:SetPoint("RIGHT", win, "RIGHT", -4, 0)
-	win.count:SetJustifyH("LEFT")
-	win.count.cutWithTip = true -- (the whole count is in the tooltip)
+	-- the two lines
+	local function Line(size)
+		local fs = win:CreateFontString(nil, "OVERLAY")
+		fs:SetFont(EXPRESSWAY, size, "")
+		fs:SetShadowColor(0, 0, 0, 1)
+		fs:SetShadowOffset(1, -1)
+		fs:SetJustifyH("LEFT")
+		fs:SetWordWrap(false)
+		fs.cutWithTip = true -- (the whole status is in the tooltip)
+		return fs
+	end
+	win.big = Line(13)
+	win.big:SetPoint("BOTTOMLEFT", win.swap, "RIGHT", 6, 0)
+	win.big:SetPoint("RIGHT", win, "RIGHT", -4, 0)
+	win.small = Line(10)
+	win.small:SetPoint("TOPLEFT", win.swap, "RIGHT", 6, -1)
+	win.small:SetPoint("RIGHT", win, "RIGHT", -4, 0)
+	-- the gold line that runs out while the host's group is left by itself
+	win.drain = win:CreateTexture(nil, "OVERLAY")
+	win.drain:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
+	win.drain:SetHeight(2)
+	win.drain:SetPoint("BOTTOMLEFT", 1, 1)
+	win.drain:Hide()
 	Place()
 	return win
 end
@@ -267,12 +379,18 @@ function LP.Hide()
 end
 -- The player's own open / close (the rail button, /spookie layer): kept, so the window is back after a /reload or a
 -- login until the player closes it (the user, 2026-11-29). The module stopping hides it without touching this.
+-- In a raid group the window steps aside (the user, 2026-12-18) and is back when the raid is left; opened by the
+-- player while in the raid, it stays.
+local function InRaid() return IsInRaid and IsInRaid() and true or false end
+local openedInRaid = false
+
 function LP.Toggle()
 	if win and win:IsShown() then
 		Saved().shown = nil
 		LP.Hide()
 	else
 		Saved().shown = true
+		openedInRaid = InRaid()
 		LP.Show()
 	end
 end
@@ -282,7 +400,8 @@ end
 -- the button should say changed (report 20261129-021358: still grey 3 s after the fight, fine after hide and show).
 local function SwapState()
 	local label, action, enabled, glow = LP.ButtonState()
-	return table.concat({ label, tostring(action), tostring(enabled), tostring(glow), (select(1, Count())) }, "|")
+	local big, _, small = LP.Lines()
+	return table.concat({ label, tostring(action), tostring(enabled), tostring(glow), big, small }, "|")
 end
 local lastState
 function Watch()
@@ -305,14 +424,35 @@ function LP.Attach()
 	local running = Layer().Running()
 	-- kept open by the player: back once the module runs (a /reload, a login)
 	local function Restore()
+		if InRaid() and not openedInRaid then return end
 		if Saved().shown and Layer().Running() and not (win and win:IsShown()) then LP.Show() end
 	end
 	C_Timer.After(1, Guard(Restore))
+	-- into a raid: hidden (kept open in the settings); out of it: back. Heard only while Layer runs (off = free).
+	local wasRaid = InRaid()
+	local raid = CreateFrame("Frame")
+	local function HearRaid(on)
+		wasRaid = InRaid()
+		if on then raid:RegisterEvent("GROUP_ROSTER_UPDATE") else raid:UnregisterEvent("GROUP_ROSTER_UPDATE") end
+	end
+	HearRaid(running)
+	raid:SetScript("OnEvent", Guard(function()
+		local now = InRaid()
+		if now == wasRaid then return end
+		wasRaid, openedInRaid = now, false
+		if now then
+			if win and win:IsShown() then LP.Hide() end
+		else
+			Restore()
+		end
+	end))
+	LP.raidFrameForTest = raid
 	Layer().OnChange(function()
 		-- the button comes and goes with the module (Layer off or dormant: not wanted); the window closes with it
 		if Layer().Running() ~= running then
 			running = Layer().Running()
 			if R.Layout then R.Layout() end
+			HearRaid(running)
 			if not running then LP.Hide() else Restore() end
 		end
 		lastState = win and win:IsShown() and SwapState() or nil

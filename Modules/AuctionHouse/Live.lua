@@ -833,6 +833,10 @@ function L.Next()
 	local background = head.prio == 3
 	if background then
 		-- Only background work waits: anything else would stand first in the queue.
+		-- Nothing in the background while a post or a purchase holds the queue (0.99.606, report 20261222-185311: the
+		-- Trader's watch, one search a second, kept the server busy and the Post button on "..."): the last
+		-- Hold(false) asks again.
+		if held then return end
 		local wait = BackgroundWait()
 		if wait > 0 then WaitBackground(wait) return end
 	end

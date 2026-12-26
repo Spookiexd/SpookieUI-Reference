@@ -271,7 +271,7 @@ local Guard = ns.Guard("tooltip")
 
 -- Who cast it (report 20261209-233927: "..."): a buff's or debuff's
 -- tooltip names its caster in the class colour, from the aura's own data (sourceUnit: "party2", "raid7", a pet).
--- Nothing for your own, for a caster the game does not name (out of your group's reach), or while the game keeps
+-- "You" for your own (since 0.99.553); nothing for a caster the game does not name (out of your group's reach), or while the game keeps
 -- auras from addons (in combat: reading one is an error there, not a secret value - the rulebook).
 local AURA_READS = {
 	SetUnitAuraByAuraInstanceID = "GetAuraDataByAuraInstanceID", SetUnitBuffByAuraInstanceID = "GetAuraDataByAuraInstanceID",
@@ -292,7 +292,9 @@ local function AuraCaster(read, unit, which, filter)
 	local source = aura.sourceUnit
 	if issecretvalue(source) or type(source) ~= "string" then return end
 	local mine = UnitIsUnit(source, "player")
-	if issecretvalue(mine) or mine then return end
+	if issecretvalue(mine) then return end
+	-- your own: "From  You" (the user 2026-12-18: "...")
+	if mine then return "You", UnitClassRGB("player") end
 	local name = Plain(UnitName(source), "string")
 	if not name or name == "" then return end
 	return name, UnitClassRGB(source)
@@ -365,6 +367,10 @@ local function Refresh(settings)
 	if ns.ItemCompare then TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, ns.ItemCompare.OnItem) end
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, Guard(AddID("Item ID")))
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Spell, Guard(AddID("Spell ID")))
+	-- a buff's or debuff's own spell ID too (the user 2026-12-18: "..." on aura tooltips)
+	if Enum.TooltipDataType.UnitAura then
+		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.UnitAura, Guard(AddID("Spell ID")))
+	end
 	-- Herb and ore nodes (Modules/Tooltips/GatherSkill.lua; it checks its setting itself)
 	if ns.GatherSkill and Enum.TooltipDataType.Object then
 		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Object, Guard(ns.GatherSkill.OnObject))
@@ -429,6 +435,7 @@ local function PlaceBacking(tip, back)
 end
 
 function BackTooltips()
+	ns.Style.SetPlateOpacity(db and db.backOpacity) -- our own cards on the same plate follow it
 	if not (db and (tonumber(db.backOpacity) or 0) > 0) then
 		for _, back in pairs(backings) do back:Hide() end
 		return
@@ -563,7 +570,7 @@ ns.modules[MODULE_ID].page = {
 		} },
 		{ title = "Look", search = "tooltip background opacity transparent see through dark readable", options = {
 			{ key = "backOpacity", label = "Background opacity", type = "slider", min = 0, max = 100, step = 5, unit = "%",
-				tip = "A dark backing behind every tooltip, in Blizzard's own background colour, so the bags or the world behind it do not show through. 0 is Blizzard's see-through background alone." },
+				tip = "A dark backing behind every tooltip and card, in Blizzard's own background colour, so the bags or the world behind it do not show through. 0 is Blizzard's see-through background alone, on tooltips only." },
 		} },
 		{ title = "Extras", search = "quest items bags objectives progress gathering herbalism mining skinning node skill buff debuff aura caster who cast from", options = {
 			{ key = "questItems", label = "Quest info on items", type = "check", tip = "An item's tooltip names the quests it is for: in your log with its progress, not taken, or done (grey), and the quest an item begins. A mob your quests want slain or looted says what it drops for which quest. A libram, a class book and other things you hand in for an item say what you get, where, and what else it takes." },

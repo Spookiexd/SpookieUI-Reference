@@ -2,7 +2,7 @@
 -- mob, the same from a world map pin (Rares.lua PinData: data.card), a minimap pin (RaresMinimap.lua) and the rare
 -- target button (Rares.lua Build). It replaced the pin's GameTooltip lines and the TooltipModel area under them.
 --
--- In the game's language (docs/DESIGN.md 1): Blizzard's tooltip look (TooltipBackdropTemplate, Friz, gold labels,
+-- In the game's language (docs/DESIGN.md 1): Blizzard's tooltip look (TooltipBackdropTemplate with Style.SolidPlate, Friz, gold labels,
 -- quality colours), a dragon ring with the level as the badge (the map pins had it too until 0.99.90), a stage with
 -- the creature's model on biome art. Our own frame on UIParent in the TOOLTIP strata, clamped to the screen, taking no
 -- mouse (the pins under it stay pointable).
@@ -206,7 +206,7 @@ function Card.Content(rare, opts)
 	c.nameColor = c.elite and GOLD or WHITE
 	local rank = rare.rankText or (rare.elite and "Rare Elite" or "Rare")
 	local kind = rare.type and rare.type ~= "Not specified" and rare.type or nil
-	c.typeText = kind and (kind .. " " .. Muted("(" .. rank .. ")")) or Muted(rank)
+	c.typeText = kind and (kind == rank and kind or kind .. " " .. Muted("(" .. rank .. ")")) or Muted(rank) -- (a pet guide beast: "Beast", not "Beast (Beast)")
 	c.diffText = high and Card.DifficultyText(high, mine) or nil
 	if high and ns.Rares and ns.Rares.LevelColor then
 		local r, g, b = ns.Rares.LevelColor(high)
@@ -380,13 +380,6 @@ end
 
 local sheetLoads = {} -- file id -> true / false: whether SetTexture took it (/spookie rareprobe)
 
--- A stage's sheet file id (nil for none), for another stage of the same art (the Farming side panel,
--- Modules/Farming/Panel.lua: with Card.StageOf and Card.StageCoords).
-function Card.StageFile(stage)
-	local s = STAGES[stage]
-	return s and s[1] or nil
-end
-
 -- Puts a stage's art on the texture (and its brightening copy); returns the stage drawn, "dark" when none could be.
 local function SetStageArt(f, stage, w, h, tall)
 	local tries = { stage, "collections" }
@@ -449,7 +442,7 @@ end
 
 local function Build()
 	if card then return card end
-	local f = CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate")
+	local f = Style.SolidPlate(CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate"))
 	f:SetFrameStrata("TOOLTIP")
 	f:SetClampedToScreen(true)
 	f:EnableMouse(false)

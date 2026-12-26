@@ -276,6 +276,7 @@ local function PaintToast(toast, alert)
 	if not name then name = alert.link:match("%[(.-)%]") or ("item " .. tostring(alert.itemID)) end
 	if not icon then icon = select(5, C_Item.GetItemInfoInstant(alert.itemID)) end
 	toast.icon:SetTexture(icon or 134400)
+	if ns.BagMarks then ns.BagMarks.PaintNumber(toast, toast.icon, 52, alert.itemID) end
 	local border = ColorManager and ColorManager.GetAtlasDataForLootBorderItemQuality and quality and ColorManager.GetAtlasDataForLootBorderItemQuality(quality)
 	if type(border) == "string" then toast.iconBorder:SetAtlas(border) else toast.iconBorder:SetAtlas("loottoast-itemborder-green") end
 	if alert.kind == "value" then toast.label:SetText(alert.label or "")

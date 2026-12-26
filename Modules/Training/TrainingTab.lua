@@ -37,6 +37,20 @@ local fitPending = false
 -- report "bugged.. overlapping": the spellbook opened in a fight showed "Weapon skills" over the search box). Only our
 -- own buttons are hidden; nothing of Blizzard's is touched in combat.
 local tabsHiddenForFit = false
+-- The list under the search box (its suggestions and answers) hangs from the box's width, 20 in from its left and 3 from
+-- its right (Blizzard_SpellBookFrame.xml): beside our tabs that left "Missi..." and "Assist..." (report
+-- 20261215-045820). It is widened to the tabs on the left and under the settings arrow on the right, out of combat only.
+local LIST_ROOM = 162 -- "Missing from action bar" with its icon
+local listWide = false
+local function FitList(box, width)
+	local list = book.SearchPreviewContainer
+	if not list then return end
+	local wide = width ~= nil and width - 23 < LIST_ROOM
+	if wide == listWide then return end
+	listWide = wide
+	list:SetPoint("TOPLEFT", box, "BOTTOMLEFT", wide and -10 or 20, 4)
+	list:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", wide and 26 or -3, 4)
+end
 local function FitSearchBox()
 	if not book then return end
 	if InCombatLockdown() then
@@ -62,10 +76,12 @@ local function FitSearchBox()
 		if left and right then
 			ourSearchWidth = math.max(1, math.min(300, right - left - 10))
 			box:SetWidth(ourSearchWidth)
+			FitList(box, ourSearchWidth)
 		end
 	elseif theirSearchWidth then
 		ourSearchWidth = nil
 		box:SetWidth(theirSearchWidth)
+		FitList(box, nil)
 	end
 end
 
@@ -280,8 +296,9 @@ local function BuildTabs()
 	for index, def in ipairs(TABS) do
 		local button = CreateFrame("Button", "SpookieTrainingTab" .. index, book.CategoryTabSystem, "SpellBookCategoryTabTemplate")
 		button:Init(0, nil, def.icon)
-		-- A clear gap after Blizzard's own tabs, so ours read as a separate group (the user's marked spot, 2026-09-28).
-		button:SetPoint("LEFT", previous, "RIGHT", index == 1 and 36 or 4, 0)
+		-- A gap after Blizzard's own tabs, so ours read as a separate group (the user's marked spot, 2026-09-28). It was 36:
+		-- with five tabs of the class's own the search box beside them had no room for its text (report 20261215-045738).
+		button:SetPoint("LEFT", previous, "RIGHT", index == 1 and 12 or 4, 0)
 		button:SetScript("OnClick", function()
 			PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
 			RequestTab(def.key, true)

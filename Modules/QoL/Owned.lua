@@ -53,7 +53,7 @@ local function Mine(create)
 		local _, class = UnitClass("player")
 		record.name = ns.PlayerName()
 		record.class = Plain(class, "string") or record.class
-		record.level = Plain(UnitLevel("player"), "number") or record.level
+		record.level = math.max(Plain(UnitLevel("player"), "number") or 0, record.level or 0)
 		-- the side, for mail (2026-12-08, the planner's "Mail from your alts": mail goes to your own side only)
 		record.faction = Plain(UnitFactionGroup("player"), "string") or record.faction
 		record.seen = GetServerTime()
@@ -105,11 +105,23 @@ local function ReadMail()
 	return mail
 end
 
+-- The gold and the level: the game answers 0 gold (and an old level) as a character logs out, and that 0 was saved over
+-- the real sum (report 20261222-011134: 1,009 gold in play, 0 once logged out). A 0 counts only when the game says the
+-- gold changed (PLAYER_MONEY) in play; record.broke marks such a real 0.
+local function SaveMoney(record, changed)
+	local money = Plain(GetMoney(), "number")
+	if not money then return end
+	if money > 0 then record.money, record.broke = money, nil
+	elseif changed then record.money, record.broke = 0, true end
+end
+
 local function SaveBags()
 	local record = Mine(true)
 	if not record then return end
 	record.bags = ReadBags()
 	record.worn = ReadWorn()
+	-- the character's gold, for the bag's gold tooltip (MoneyTip below)
+	SaveMoney(record)
 	wipe(cache)
 end
 
@@ -401,9 +413,80 @@ events:SetScript("OnEvent", Guard(function(_, event)
 	elseif event == "PLAYER_LOGOUT" then
 		SaveBags()
 	else
+		-- at once: the bags' 2 s wait would lose what was earned right before logging out
+		if event == "PLAYER_MONEY" then
+			local record = Mine(true)
+			if record then SaveMoney(record, true) end
+		end
 		QueueBags()
 	end
 end))
+
+-- The bag's gold (the user 2026-12-18: "..."): every character of this realm the counts know, this one first and
+-- its gold as it is now, the rest by their gold, each in its class colour, then the total.
+local function MoneyTip(owner, box)
+	local db = DB()
+	if not db or db.ownedCounts == "off" or db.ownedCounts == nil then return end
+	local store = RealmStore(false)
+	if not store then return end
+	local me, rows, total = MyGUID(), {}, 0
+	for guid, r in pairs(store) do
+		local money = guid == me and (Plain(GetMoney(), "number") or r.money) or r.money
+		if type(money) == "number" and type(r.name) == "string" then
+			-- a 0 from before 0.99.606 is not known to be true (SaveMoney)
+			local unknown = money == 0 and guid ~= me and not r.broke
+			rows[#rows + 1] = { name = r.name, class = r.class, money = money, me = guid == me, unknown = unknown }
+			total = total + money
+		end
+	end
+	if #rows == 0 then return end
+	table.sort(rows, function(a, b)
+		if a.me ~= b.me then return a.me end
+		if a.money ~= b.money then return a.money > b.money end
+		return a.name < b.name
+	end)
+	-- one place whichever coin the pointer is on (the user 2026-12-18: "..." - it hung from the gold, silver or copper button): over the whole gold box, toward the
+	-- screen's room (memory tooltip-standard: next to the hovered thing, toward room)
+	box = box or owner
+	GameTooltip:SetOwner(owner, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	local x, y = box:GetCenter()
+	local cx, cy = UIParent:GetCenter()
+	local right = x and cx and x > cx
+	local below = y and cy and y > cy
+	local point = (below and "TOP" or "BOTTOM") .. (right and "RIGHT" or "LEFT")
+	local rel = (below and "BOTTOM" or "TOP") .. (right and "RIGHT" or "LEFT")
+	GameTooltip:SetPoint(point, box, rel, 0, below and -4 or 4)
+	local realm = ns.RealmName()
+	GameTooltip:AddLine((realm and realm ~= "") and ("Gold on " .. realm) or "Gold", 1, 0.82, 0)
+	for _, r in ipairs(rows) do
+		local cr, cg, cb = ClassRGB(r.class)
+		if r.unknown then GameTooltip:AddDoubleLine(r.name, "Log in once", cr, cg, cb, 0.5, 0.5, 0.5)
+		else GameTooltip:AddDoubleLine(r.name, GetMoneyString(r.money, true), cr, cg, cb, 1, 1, 1) end
+	end
+	if #rows > 1 then
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddDoubleLine("Total", GetMoneyString(total, true), 1, 0.82, 0, 1, 1, 1)
+	end
+	GameTooltip:Show()
+end
+
+-- The bags' gold boxes (the backpack's and the combined bags'): their coin buttons point the tip, once.
+local moneyHooked = {}
+local function HookMoney()
+	for _, bag in ipairs({ rawget(_G, "ContainerFrame1"), rawget(_G, "ContainerFrameCombinedBags") }) do
+		local box = type(bag) == "table" and bag.MoneyFrame
+		if box and not moneyHooked[box] then
+			moneyHooked[box] = true
+			for _, part in ipairs({ box, box.GoldButton, box.SilverButton, box.CopperButton }) do
+				if type(part) == "table" and part.HookScript then
+					part:HookScript("OnEnter", Guard(function(self) MoneyTip(self, box) end))
+					part:HookScript("OnLeave", function() GameTooltip:Hide() end)
+				end
+			end
+		end
+	end
+end
 
 local tooltipHooked
 -- Bank.lua's Refresh (the module "bank" owns the settings). Since 0.88.9 the counts' own switch alone: the bank view's
@@ -411,7 +494,8 @@ local tooltipHooked
 function Owned.Refresh(db)
 	events:UnregisterAllEvents()
 	if not db or db.ownedCounts == "off" or db.ownedCounts == nil then return end
-	for _, event in ipairs({ "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "PLAYER_LOGOUT", "PLAYER_LEVEL_UP" }) do
+	HookMoney()
+	for _, event in ipairs({ "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "PLAYER_LOGOUT", "PLAYER_LEVEL_UP", "PLAYER_MONEY" }) do
 		if not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(event) then events:RegisterEvent(event) end
 	end
 	QueueBags()

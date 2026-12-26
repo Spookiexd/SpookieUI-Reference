@@ -93,7 +93,10 @@ local function AllDungeons()
 			for _, p in ipairs((AQ and AQ.Prev and quest.id and AQ.Prev(quest.id)) or {}) do
 				if not listed[p] then listed[p] = true prev[#prev + 1] = p end
 			end
-			for _, p in ipairs(quest.needs or {}) do
+			-- (2026-12-16: only where that data has no rule of its own - prev is "any one", so a second quest the data asks
+			-- for as well would have counted as a choice)
+			local also = AQ and AQ.Also and quest.id and AQ.Also(quest.id) or {}
+			for _, p in ipairs(#prev == 0 and #also == 0 and quest.needs or {}) do
 				if not listed[p] then listed[p] = true prev[#prev + 1] = p end
 			end
 			quest.needs = nil
@@ -112,6 +115,17 @@ local function AllDungeons()
 				if not linked then
 					quest.needs = quest.needs or {}
 					table.insert(quest.needs, p)
+				end
+			end
+			for _, p in ipairs(also) do
+				local linked
+				for _, other in ipairs(keys) do
+					if other ~= key and ns.Data.Quests[other].id == p then table.insert(quest.done, other) linked = true end
+				end
+				if not linked then
+					quest.needs = quest.needs or {}
+					quest.needs.also = quest.needs.also or {}
+					table.insert(quest.needs.also, p)
 				end
 			end
 		end
@@ -228,7 +242,12 @@ end
 
 -- A Forever quest's quests before it that are not in its dungeon (AllDungeons): any one done (+id) or in the log
 -- (-id) is enough.
+-- also (2026-12-16): quests that must be turned in beside it, all of them.
 local function NeedsMet(needs)
+	if needs.also then
+		for _, p in ipairs(needs.also) do if not C_QuestLog.IsQuestFlaggedCompleted(p) then return false end end
+		if #needs == 0 then return true end
+	end
 	for _, p in ipairs(needs) do
 		if p > 0 and C_QuestLog.IsQuestFlaggedCompleted(p) then return true end
 		if p < 0 and C_QuestLog.IsOnQuest(-p) then return true end
@@ -445,6 +464,17 @@ end
 -- giverPlace, inLog } - or, with no way known, { title } from Data/Forever.lua's before note; nil when nothing is open.
 -- (The user, 2026-12-07: the rows name the quest and who gives it - "..." -
 -- never only "Needs an earlier quest".)
+-- 0.99.611 (report 20261223-051212, at Woodwyrd on the Razorfen Downs plan with Rot and Regret in the log: "..."): a quest on the way that is itself a dungeon's
+-- quest (Data/Dungeons.lua lists it under Maraudon) is done inside that dungeon. C.HomeDungeon(id) -> that dungeon.
+-- The rows say so ("First: Rot and Regret - inside Maraudon"), and the plan picks the quest up but makes no "Do ...
+-- here" stop at its giver (WalkOutside).
+function C.HomeDungeon(id)
+	for _, dungeon in ipairs(AllDungeons()) do
+		for _, quest in ipairs(dungeon.quests or {}) do
+			if quest == id then return dungeon end
+		end
+	end
+end
 local function OutsideFirst(key)
 	local quest = ns.Data.Quests[key]
 	if not (quest and quest.needs and not NeedsMet(quest.needs)) then return nil end
@@ -454,6 +484,8 @@ local function OutsideFirst(key)
 			for _, id in ipairs(step.ids) do
 				if not (Completed(id) or (step.take and OnQuest(id))) then
 					local first = { id = id, title = Title(id), inLog = OnQuest(id) }
+					local home = C.HomeDungeon(id)
+					first.dungeon = home and home.name or nil
 					if not first.inLog then
 						local LQ = ns.LockedQuests
 						local giver = LQ and LQ.Giver and LQ.Giver(id)
@@ -508,6 +540,7 @@ local function StateOf(key)
 	if quest and quest.needs and not NeedsMet(quest.needs) then
 		-- 2026-12-07: the quest to do first and who gives it (the page's row fits it to its column: FitState)
 		local first = OutsideFirst(key)
+		if first and first.dungeon then return "blocked", "First: " .. first.title .. " - inside " .. first.dungeon, "warn" end
 		if first and first.inLog then return "blocked", "Finish first: " .. first.title, "warn" end
 		if first then return "blocked", "First: " .. first.title .. (first.giver and (" · " .. first.giver) or ""), "warn" end
 		return "blocked", "Needs an earlier quest", "warn"
@@ -1589,7 +1622,7 @@ local Gate = { notOffered = {}, REASON = {
 	["max level"] = "no longer offered at your level", side = "the other faction's", race = "not for your race",
 	class = "not for your class", exclusive = "you took a quest that excludes it", ["next taken"] = "you have its next part",
 	["breadcrumb target taken"] = "you have the quest it leads to", skill = "needs a profession skill",
-	reputation = "needs more reputation" } }
+	reputation = "needs more reputation", closed = "not open on Forever yet", holiday = "only during its holiday" } }
 -- (the level is the plan's own check, from UnitLevel now: AQ's character is read again only after events. An error in
 -- AQ is reported - BugSack and one chat line, Guard - and holds nothing back.)
 local AQWhy = Guard(function(id) return ns.AvailableQuests.Why(id, nil, { chain = true, anyLevel = true }) end)
@@ -1710,7 +1743,14 @@ local function Plan(dungeon, only)
 		end
 		if OnQuest(id) and QF and QF.PlaceFor then
 			local place = QF.PlaceFor(id)
-			if place then return { name = (place.npc and place.npc.name) or sTitle, kind = "npc" }, MapPlace(place, place.npc and place.npc.name, sTitle, note) end
+			-- (0.99.612: nobody known by name - the stop reads "Turn in X", never "Turn in X to X")
+			if place then return { name = (place.npc and place.npc.name) or sTitle, kind = "npc", unknown = not (place.npc and place.npc.name) or nil }, MapPlace(place, place.npc and place.npc.name, sTitle, note) end
+		end
+		-- In the log, no hand-in data and no place from the client: its giver (assumed), rather than no way at all.
+		local at = OnQuest(id) and LQ and LQ.Giver and LQ.Giver(id)
+		if at and at.place and not at.inside then
+			local npc = at.key and not at.object and tonumber(at.key:match("^n(%d+)$")) or nil
+			return { name = at.name, id = npc, kind = "npc" }, MapPlace(at.place, at.name, sTitle, note, npc)
 		end
 		return nil
 	end
@@ -1779,6 +1819,12 @@ local function Plan(dungeon, only)
 							nextAfter[#nextAfter + 1] = pick
 						else
 							local last = pick and { pick } or after
+							-- (its work is inside another dungeon: taken at its giver, done on a run there - no stop to walk to)
+							local home = HasWork(id, giver) and C.HomeDungeon(id)
+							if home and home ~= dungeon then
+								Note(plan.later, ("%s - first %s inside %s (%s)"):format(title, sTitle, home.name, LevelRange(home)))
+								return nil
+							end
 							if HasWork(id, giver) then
 								local QF = ns.QuestFollow
 								local workPlace = OnQuest(id) and QF and QF.PlaceFor and QF.PlaceFor(id) or nil
@@ -1786,7 +1832,9 @@ local function Plan(dungeon, only)
 									local at = LQ.Giver(id)
 									workPlace = at and not at.inside and at.place or nil
 								end
+								local live = workPlace ~= nil -- (the client's own place for the quest: it moves with its objectives)
 								workPlace = MapPlace(workPlace or (pick and pick.place), sTitle, sTitle, "Do " .. sTitle)
+								if workPlace and live then workPlace.live = true end
 								if workPlace then last = { Act("do", id, { name = sTitle, task = true }, workPlace, last) } end
 							end
 							local who, handPlace = OutsideEnder(id, sTitle, giver)
@@ -1825,9 +1873,17 @@ local function Plan(dungeon, only)
 		if OnQuest(step) then work = not Deliverable(step)
 		else work = (q.targets and #q.targets > 0) or not start or start.name == finish.name end
 		local last = after
+		-- (0.99.612, the plan walk of 2026-12-23: its work is another dungeon's - Blackrock Spire's way had "Do The
+		-- God Hakkar", Stratholme's "Do Kirtonos the Herald": done on a run there, no stop to walk to)
+		local home = work and C.HomeDungeon(QuestID(step)) or nil
+		if home and home ~= dungeon then
+			Note(plan.later, ("Do %s inside %s and turn it in to %s - %s needs it"):format(sTitle, home.name, finish.name or "?", forTitle))
+			return nil
+		end
 		if work then
 			local QF = ns.QuestFollow
 			local place = OnQuest(step) and QF and QF.PlaceFor and QF.PlaceFor(QuestID(step)) or nil
+			local live = place ~= nil
 			if not place then
 				local target, targetPlace, inDungeon = Target(step)
 				if target and inDungeon then
@@ -1838,6 +1894,7 @@ local function Plan(dungeon, only)
 				place = targetPlace or (start and not start.inside and PlaceOf(start, sTitle, "Do " .. sTitle)) or handPlace
 			end
 			place = MapPlace(place, sTitle, sTitle, "Do " .. sTitle)
+			if place and live then place.live = true end
 			if place then last = { Act("do", step, { name = sTitle, task = true }, place, after) } end
 		end
 		return Act("hand", step, finish, handPlace, last)
@@ -2174,7 +2231,7 @@ local function Plan(dungeon, only)
 			-- a quest's work between its pick-up and its hand-in: "Do Rear Guard Patrol" (its objective once in the log)
 			text = "Do " .. table.concat(work, " and ")
 		else
-			text = table.concat(parts, ", ") .. ((#hand > 0 and #pick == 0) and " to " or " from ") .. (best.who.name or "?")
+			text = table.concat(parts, ", ") .. (best.who.unknown and "" or (((#hand > 0 and #pick == 0) and " to " or " from ") .. (best.who.name or "?")))
 		end
 		-- (two steps can read the same - Rear Guard Patrol is two quests of one title: the id stays one per step)
 		local stepID = textSeen[text] and (text .. "#" .. stopID) or text
@@ -2198,6 +2255,35 @@ end
 -- Following a plan: db.planActive[character] = dungeon key; the step the arrow points at now (its id), its place and its
 -- stop (the NPC: one of two pick-ups there taken, the step's text changes but you are still standing there).
 local planPointed, planPlace, planStop
+
+-- 0.99.610 (reports 20261223-043415 / -044302: "...", "its not updating to the new objectives place"): a quest's work stop reads the client's own place for the quest
+-- (place.live), and that place moves on with each objective. The arrow followed it only when the step changed; now a
+-- step whose live place moved more than Gate.MOVED yards is pointed at again. What the plan did is kept for the F7
+-- report (planTrace: the last 60 lines).
+Gate.MOVED = 40
+if ns.RECORDS then ns.RECORDS.planTrace = true end
+function Gate.Trace(what, step, place)
+	if not db then return end
+	local t = type(db.planTrace) == "table" and db.planTrace or {}
+	db.planTrace = t
+	local where = "-"
+	if type(place) == "table" then
+		where = ("map %s %.1f %.1f"):format(tostring(place.mapID or place.c), (place.x or 0) * 100, (place.y or 0) * 100)
+		if place.wx and place.wy then where = ("c %s %.0f %.0f"):format(tostring(place.c), place.wx, place.wy) end
+	end
+	t[#t + 1] = ("%s | %s | %s | %s"):format(date("%H:%M:%S"), tostring(what), tostring(type(step) == "table" and step.id or step or "-"), where)
+	while #t > 60 do table.remove(t, 1) end
+end
+-- Yards between two places; nil when either has no world position, math.huge across continents.
+function Gate.PlaceGap(a, b)
+	local World = ns.Nav.PlaceWorldPosition
+	if not World then return nil end
+	local ac, an, aw = World(a)
+	local bc, bn, bw = World(b)
+	if not (ac and an and aw and bc and bn and bw) then return nil end
+	if ac ~= bc then return math.huge end
+	return math.sqrt((an - bn) ^ 2 + (aw - bw) ^ 2)
+end
 
 -- The learned quest ids' account record (see aliases above QuestID): SpookieUIDB.questAliases, made on first use. Ids
 -- saved by a 0.99.158 build in the module's settings - the live ones, each stored profile's, each character's kept UI
@@ -2282,8 +2368,26 @@ local function FollowPlan()
 		local sameStop = step.stopKey ~= nil and step.stopKey == planStop and ns.Nav.GetTarget() == nil
 		planPointed, planStop = step.id, step.stopKey
 		planPlace = step.place
+		Gate.Trace(sameStop and "step (same stop, no new arrow)" or "step", step, step.place)
 		if Pickup then Pickup.Step(step, dungeon) end
 		if not sameStop then ns.Nav.SetTarget(step.place) end
+	elseif step and step.place and step.place.live and planPlace then
+		-- The same step, its quest's place moved on (the next objective): the arrow follows. Standing at the new place
+		-- with the arrow stopped: nothing new to walk to, only the place is noted.
+		-- Only an arrow that is the plan's (on its place, or stopped): a detour's (restock, repair) or the corpse run's
+		-- stays theirs, and the move is looked at again on the next quest log change.
+		local gap = Gate.PlaceGap(planPlace, step.place)
+		local target = ns.Nav.GetTarget()
+		local mine, p, guard = target == nil, planPlace, 0
+		while not mine and type(p) == "table" and guard < 20 do mine, p, guard = p == target, p.next, guard + 1 end
+		if gap and gap > Gate.MOVED and mine then
+			planPlace = step.place
+			local near = ns.Nav.GetTarget() == nil and ns.Nav.Measure(step.place) or nil
+			local stay = type(near) == "number" and near <= Gate.MOVED
+			Gate.Trace(stay and "moved (you stand there)" or "moved", step, step.place)
+			if Pickup then Pickup.Step(step, dungeon, not stay) end
+			if not stay then ns.Nav.SetTarget(step.place) end
+		end
 	elseif not step and Pickup then
 		Pickup.Step(nil)
 	end
@@ -2310,6 +2414,7 @@ if ns.Nav and ns.Nav.OnTarget then
 		if db.planOnly then db.planOnly[ns.CharacterKey()] = nil end
 		planPointed, planPlace, planStop = nil, nil, nil
 		if ns.DungeonPickup then ns.DungeonPickup.Step(nil) end
+		Gate.Trace("stopped by target: " .. tostring(place.title) .. (place.questFollow and (" (quest " .. tostring(place.questFollow) .. ")") or ""), nil, place)
 		ns.Print(("prep plan for %s stopped - you chose another target."):format(dungeon and dungeon.name or "the dungeon"))
 	end)
 end
@@ -2819,7 +2924,10 @@ local function EntrancePins(mapID)
 		if ex then
 			list[#list + 1] = { x = ex, y = ey, atlas = "poi-door-up", icon = Style.MEDIA .. "Arrow.png", color = { 0.35, 0.9, 0.35 }, title = "Exit: " .. dungeon.name, lines = { "The way out" }, place = exit, kind = "exit", alone = true }
 		end
-		local place = EntranceOf(dungeon)
+		-- `more`: other ways in (Data/Dungeons.lua: The Barrow Deeps from Winterspring too), a pin each
+		for way = 0, dungeon.more and #dungeon.more or 0 do
+		local place
+		if way == 0 then place = EntranceOf(dungeon) else place = PlaceOf(dungeon.more[way], dungeon.name, "Dungeon entrance") end
 		local x, y
 		if place then x, y = ns.Nav.PlaceOnMap(place, mapID) end
 		if x then
@@ -2838,7 +2946,16 @@ local function EntrancePins(mapID)
 			-- Raids are not in that list: no right-click for them; nor while Dungeon quests and Dungeon loot are both off
 			-- (For me shows no dungeon). The hint names the tab it opens on.
 			local kit = ns.DungeonFinderKit
-			if not dungeon.raid and dungeon.key and kit and kit.ShowsDungeons and kit.ShowsDungeons() then
+			-- 0.99.558 (the user 2026-12-18: "..."): the dungeon map window
+			-- (Modules/DungeonMap) when it is on and has this place's rooms - raids too; else the Looking For Group map as before
+			local MW, MM = ns.DungeonMapWindow, ns.DungeonMapModel
+			local mapSettings = ns.GetDB and ns.GetDB("dungeonMapWindow")
+			local mapOn = MW and MW.Open and MM and MM.Data and mapSettings and mapSettings.enabled ~= false
+			if mapOn and dungeon.key and MM.Data(dungeon.key) then
+				local key = dungeon.key
+				pin.rightClickHint = "its map"
+				pin.onRightClick = Guard(function() MW.Open(key) end)
+			elseif not dungeon.raid and dungeon.key and kit and kit.ShowsDungeons and kit.ShowsDungeons() then
 				local key = dungeon.key
 				-- 0.99.116 (the user's decision 6): its map in the window's Dungeon loot (DungeonsFinderMap.lua OpenMap).
 				local loot = ns.DungeonLoot ~= nil and kit.LootOn and kit.LootOn()
@@ -2850,6 +2967,7 @@ local function EntrancePins(mapID)
 				end)
 			end
 			list[#list + 1] = pin
+		end
 		end
 	end
 	return list
@@ -2965,7 +3083,10 @@ ns.DungeonGuide = {
 	-- 0.99.158, for Modules/Guide/DungeonPickup.lua: the plan's place now, the client's id for a quest key (a learned
 	-- Forever id included), a quest the giver did not list this session (why), and Forever's id for a quest learned at
 	-- its giver. The quest state is drawn again after either.
-	PlanPlace = function() return planPlace end, QuestID = QuestID, NotOffered = function(key) return Gate.notOffered[key] end,
+	PlanPlace = function() return planPlace end,
+	-- 0.99.610: a plan is followed now (QuestFollow.lua leaves an empty arrow to it); a line for the plan's record.
+	PlanFollowed = function() return planPointed ~= nil end, PlanShow = function() if planPointed and planPlace then ns.Nav.SetTarget(planPlace) end end, Trace = function(what) Gate.Trace(what) end,
+	QuestID = QuestID, NotOffered = function(key) return Gate.notOffered[key] end,
 	SetNotOffered = function(key, why)
 		Gate.notOffered[key] = why
 		RefreshQuests()
@@ -3133,7 +3254,7 @@ ns.RegisterModule(MODULE_ID, {
 		-- For me (DungeonsFinderForMe.lua): the role per character (forMeRole[Name-Realm]; none saved: the class's first)
 		-- and how far ahead it looks ("now", "soon", "any"); Upgrades grouped "slot" (a group per slot, its top 5 first)
 		-- or "source" (a card per place, crafted last).
-		forMeRole = {}, forMeShow = "soon", forMeGroup = "slot",
+		forMeRole = {}, forMeShow = "soon", forMeGroup = "slot", forMeRaids = true,
 		-- 0.99.158 (Modules/Guide/DungeonPickup.lua): Guide me accepts the quests its stop is for when you talk to the giver
 		-- (Shift held: not). (Forever's own ids of classic quests, learned at their givers: SpookieUIDB.questAliases.)
 		guideAccept = true,

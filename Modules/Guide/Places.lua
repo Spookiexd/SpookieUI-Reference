@@ -52,7 +52,7 @@ local function ProfessionOf(note) return note and (PROFESSION_OF[note] or note) 
 -- their art by the game's own file numbers, read from the client's Item and SpellMisc tables (build 1.60.1.71139,
 -- data-sources/wago-cache) so no file name is guessed - the Blacksmith Hammer (item 5956), Smelting (spell 2656),
 -- Elune's Grace (2651: a moon); your side's Insignia (items 18834 / 18854) and its Portal spell (11417 / 10059).
-local OWN_ICON = { anvil = 133057, forge = 135811, moonwell = 135900 }
+local OWN_ICON = { anvil = 133057, forge = 135811, moonwell = 135900, poison = 132273 } -- (poison: Instant Poison's icon, item 6947)
 local SIDE_ICON = { battlemaster = { Horde = 133453, Alliance = 133452 }, portal = { Horde = 135744, Alliance = 135748 } }
 local function KindIcon(key)
 	if OWN_ICON[key] then return OWN_ICON[key] end
@@ -146,6 +146,10 @@ local KINDS = {
 	{ key = "battlemaster", label = "Battlemasters", group = "Places", icon = TRACKING .. "Class", default = true, round = true,
 		role = function(note) return note or "Battlemaster" end },
 	{ key = "portal", label = "Portal trainers", group = "Trainers", icon = TRACKING .. "Class", default = true, round = true, role = "Portal Trainer", class = "MAGE" },
+	-- Poison vendors (2026-12-22, the user: "..."): a rogue's layer as the portal trainers are a
+	-- mage's - who sells Flash Powder (Data/POI.lua poison); the role is the vendor's own title.
+	{ key = "poison", label = "Poison vendors", group = "Places", icon = TRACKING .. "Class", default = true, round = true, class = "ROGUE",
+		role = function(note) return note or "Poison Supplier" end },
 	{ key = "anvil", label = "Anvils", group = "Places", icon = TRACKING .. "Profession", round = true, role = "Anvil", object = true,
 		station = { "Blacksmithing", "Engineering", "Mining" } },
 	{ key = "forge", label = "Forges", group = "Places", icon = TRACKING .. "Profession", round = true, role = "Forge", object = true,

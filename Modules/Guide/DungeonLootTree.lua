@@ -76,7 +76,9 @@ end
 
 local function SetFace(row, entry)
 	local rec = entry.rec
-	local key = entry.kind == "recipes" and "recipes" or entry.kind == "drops" and "drops" or ("npc:" .. tostring(rec.display or "none"))
+	-- (a boss the data has no model for: the client's own answer, Art.CreatureDisplay)
+	local display = (entry.kind == "boss" or entry.kind == "rare") and (rec.display or A.CreatureDisplay(rec.id)) or nil
+	local key = entry.kind == "recipes" and "recipes" or entry.kind == "drops" and "drops" or ("npc:" .. tostring(display or "none"))
 	if row.faceKey == key then return end
 	row.faceKey = key
 	local face = row.face
@@ -90,7 +92,7 @@ local function SetFace(row, entry)
 	else
 		face:SetTexCoord(0, 1, 0, 1)
 		face:SetTexture(nil)
-		if not (rec.display and SetPortraitTextureFromCreatureDisplayID and pcall(SetPortraitTextureFromCreatureDisplayID, face, rec.display)) then
+		if not (display and SetPortraitTextureFromCreatureDisplayID and pcall(SetPortraitTextureFromCreatureDisplayID, face, display)) then
 			-- (no model known: Blizzard's elite mark, never a question mark)
 			A.Set(face, "bossMark")
 		end
@@ -346,8 +348,11 @@ end
 
 function Tree.Draw(panel)
 	local row, instance = Tree.Open(panel)
-	local lines, height, chosen
-	if row then lines, height, chosen = Tree.Lines(instance) end
+	local lines, height, chosen, list
+	if row then lines, height, chosen, list = Tree.Lines(instance) end
+	-- One entry (Onyxia's Lair: its one boss, nothing else): the instance's own row is the boss's, no row under it
+	-- (report 20261223-170913: "...").
+	if list and #list == 1 then lines = nil end
 	panel.blocks = panel.blocks or { NewBlock(panel), NewBlock(panel) }
 	if not lines then
 		for _, block in ipairs(panel.blocks) do A.Stop(block, "leave") block.leaving = nil block:Hide() end

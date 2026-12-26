@@ -165,7 +165,7 @@ end
 
 -- Blizzard's tooltip plate (TooltipBackdropTemplate, as the search box's list and the farming window's use it).
 local function Plate(height)
-	local card = CreateFrame("Frame", nil, holder, "TooltipBackdropTemplate")
+	local card = Style.SolidPlate(CreateFrame("Frame", nil, holder, "TooltipBackdropTemplate"))
 	card:SetSize(WIDTH, height)
 	card:EnableMouse(false)
 	card:Hide()
@@ -296,6 +296,7 @@ local function PaintFind(line)
 	card.edge:SetColorTexture(r, g, b, 1)
 	card.icon:SetTexture(line.icon or 134400)
 	card.count:SetText(line.n > 1 and line.n or "")
+	if ns.BagMarks then ns.BagMarks.PaintNumber(card, card.icon, ICON, line.itemID) end
 	card.name:SetText(line.name or "?")
 	card.name:SetTextColor(r, g, b)
 	local where = WHERE[line.where]

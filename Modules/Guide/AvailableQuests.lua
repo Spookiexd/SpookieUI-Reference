@@ -3,13 +3,21 @@
 -- Quests already in the log are the game's own markers; ours are only the ones not taken yet.
 --
 -- Data: Data/AvailableQuests.lua (data-sources/build-availablequests.js: CMaNGOS classic-db, GPL-3.0, with Wowhead
--- Forever's changes; never QuestieDB, which has no license). The client has no quest database (rulebook 8), but it
+-- Forever's changes; since 2026-12-16 also data from ForeverDB.net; a fact only QuestieDB has is not used). The client has no quest database (rulebook 8), but it
 -- answers what this character did: C_QuestLog.GetAllCompletedQuestIDs (works on Forever, rulebook), the quest log,
 -- level, race, class, faction, professions and reputation. The rules (the data file's header; the reference is
 -- data-sources/check-availablequests.js `available`): level >= min (and <= max), side, race and class masks, one of
 -- prev rewarded (+) or in the log (-) (a rewarded prev whose exclusive group is negative needs the whole group), the
 -- exclusive group, next / chain / breadcrumbs, profession skill, reputation, the condition. Rewarded and not
 -- repeatable, or in the log: not available.
+--
+-- Three flags close a quest whatever its rules say (Why): 512 content that is not open on Forever yet (Data .closed names
+-- it), 128 a holiday's outside its days, 256 held back: something this data cannot name stands before it (the giver did
+-- not list it, or only an unlicensed source says why) - no pin, but a step on another quest's way all the same.
+-- Holidays (2026-12-16): Data .events holds each one's days in realm time (C_DateAndTime.GetCurrentCalendarTime, never the
+-- PC's clock), its icon and its quests. While it runs its givers have the ordinary yellow "!" with a small round picture
+-- in the lower right corner (Widgets.RingIcon), and the tooltip names the holiday and its last day. Holiday quests
+-- (holidayQuests) turns them off. The Darkmoon Faire's people show only where the Faire stands that week (OffersAt).
 --
 -- Pins (Nav.AddLayer, Modules/Guide/NavigationMap.lua: stacks, sizes, Click: guide me): one per giver spawn, the
 -- giver's best kind: yellow "!" (QuestNormal) > blue (QuestDaily: repeatable / daily) > grey (TrivialQuests: the quest
@@ -34,7 +42,7 @@
 -- minimap pins, the rows greyed with "Questie is loaded". Off = free: nothing listens and nothing of the data is read
 -- while both switches are off (or Questie is loaded).
 -- Settings (Map and arrow): availableQuests (the map layer, also the map button's Quests > Available quests),
--- availableQuestsMinimap.
+-- availableQuestsMinimap, holidayQuests.
 
 local _, ns = ...
 
@@ -47,10 +55,13 @@ local AQ = {}
 ns.AvailableQuests = AQ
 
 local MAP_SIZE, MAP_SIZE_LOW = 20, 16 -- on screen at the default Marker size (18)
+-- (16: the game's own minimap "!" is as high as ours at 16 - measured beside each other in Rog'mar, 2026-12-22: the
+-- game's 15.5 px, ours at 20 a full 20 px, "too big" the user said; the 0.99.594 measure of 12 for ours was wrong)
 local MINI_SIZE, MINI_SIZE_LOW = 16, 13
 local EDGE_FADE = 8 -- minimap units inside the rim over which a pin fades out
 local MAX_LINES = 10
 local GIVER = "Quest giver"
+local FLAG_HOLIDAY, FLAG_HELD, FLAG_CLOSED = 128, 256, 512 -- Data/AvailableQuests.lua's header, field 7
 
 -- The kinds, best first (a giver shows its best): normal, repeatable, trivial, trivial repeatable.
 local KIND_NORMAL, KIND_REPEAT, KIND_TRIVIAL, KIND_TRIVIAL_REPEAT = 1, 2, 3, 4
@@ -199,13 +210,15 @@ AQ.Quest = function(id) Load() return Quest(id) end
 -- nothing is expanded, so it costs nothing while the pins are off.
 local RACE_BIT_OF = { [95] = 32, [96] = 33 } -- Skyborne race ids (Data/AvailableQuests.lua header)
 local function InMask(mask, bit) return math.floor(mask / 2 ^ bit) % 2 == 1 end
+-- Also false, "closed" for a quest of content that is not open on Forever yet: nobody can take it.
 function AQ.Fits(id)
 	local data = ns.Data and ns.Data.AvailableQuests
 	if type(id) ~= "number" or type(data) ~= "table" or type(data.quests) ~= "string" then return nil end
 	local _, e = data.quests:find("\n" .. id .. ":", 1, true)
 	if not e then return nil end
-	local races, classes = data.quests:match("^[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*,([^,\n]*),([^,\n]*)", e + 1)
+	local races, classes, flags = data.quests:match("^[^,\n]*,[^,\n]*,[^,\n]*,[^,\n]*,([^,\n]*),([^,\n]*),([^,\n]*)", e + 1)
 	races, classes = tonumber(races) or 0, tonumber(classes) or 0
+	if math.floor((tonumber(flags) or 0) / FLAG_CLOSED) % 2 == 1 then return false, "closed" end
 	if races ~= 0 then
 		local race = Plain((select(3, UnitRace("player"))), "number")
 		if race and not InMask(races, RACE_BIT_OF[race] or (race - 1)) then return false, "race" end -- unknown race: not held against it
@@ -216,6 +229,9 @@ function AQ.Fits(id)
 	end
 	return true
 end
+
+-- The flags of a quest, one at a time.
+local function Flagged(q, bit) return math.floor(q.flags / bit) % 2 == 1 end
 
 -- One field of quest id's packed line (1-based, the header's numbers) as text, read at the line's place (LineStart):
 -- nothing is expanded, so it costs nothing while the pins are off. nil when the data does not know the quest.
@@ -232,6 +248,18 @@ end
 function AQ.Prev(id)
 	local list = {}
 	for n in (Field(id, 8) or ""):gmatch("%-?%d+") do list[#list + 1] = tonumber(n) end
+	return #list > 0 and list or nil
+end
+
+-- The quests that must be turned in beside one of AQ.Prev's, all of them (field 16's "r<id>" parts where they stand
+-- alone or in an "all of"), or nil. For the dungeon guide, like AQ.Prev (2026-12-16: Blood in the Streets needs Key to
+-- the City and Dalaran Patrols; the guide asked for the first alone).
+function AQ.Also(id)
+	local cond = Field(id, 16) or ""
+	if cond:sub(1, 1) ~= "r" and cond:sub(1, 1) ~= "&" then return nil end
+	if cond:find("|", 1, true) then return nil end -- (a choice is no "all of")
+	local list = {}
+	for before, n in cond:gmatch("(.?)r(%d+)") do if before ~= "!" then list[#list + 1] = tonumber(n) end end
 	return #list > 0 and list or nil
 end
 
@@ -278,6 +306,96 @@ local function GiverName(key)
 	local name = Data and Data.names and Data.names:match("\n" .. key .. ":([^\n]*)")
 	names[key] = name or false
 	return name
+end
+
+--------------------------------------------------------------------------------
+-- Holidays (Data .events: "<key>:<icon>:<windows>:<name>:<quests>")
+--
+-- A window, realm time: "YYYYMMDDhhmm-YYYYMMDDhhmm" (one year's), "MMDDhhmm-MMDDhhmm" (every year, also over New Year) or
+-- "w<day>.hhmm-hhmm" (every week, 1 = Sunday); "@<map>" behind it: the event stands on that map then (the Darkmoon
+-- Faire). Which ones run is looked at again at most twice a minute, by whoever draws: no ticker of its own.
+--------------------------------------------------------------------------------
+
+local holidayOf -- quest id -> its holiday { key, icon, name, windows, maps }
+local holidays = {} -- the list
+local running, runningAt, runningKey = {}, nil, nil -- holiday -> its window that runs now; when that was read; which ones
+local MONTH_NAMES = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" }
+
+local function HolidayIndex()
+	if holidayOf then return holidayOf end
+	holidayOf = {}
+	local data = ns.Data and ns.Data.AvailableQuests
+	local text = type(data) == "table" and data.events
+	for key, icon, windows, name, ids in (type(text) == "string" and text or ""):gmatch("\n(%w+):(%d+):([^:\n]*):([^:\n]*):([^\n]*)") do
+		local holiday = { key = key, icon = tonumber(icon), name = name, windows = {} }
+		for part in windows:gmatch("[^;]+") do
+			local day, from, to = part:match("^w(%d)%.(%d+)%-(%d+)")
+			if not day then from, to = part:match("^(%d+)%-(%d+)") end
+			local map = tonumber(part:match("@(%d+)$"))
+			if map then holiday.maps = holiday.maps or {} holiday.maps[map] = true end
+			if from then
+				holiday.windows[#holiday.windows + 1] = { from = tonumber(from), to = tonumber(to), weekday = tonumber(day), yearly = not day and #from == 8, month = tonumber(to:sub(-8, -7)),
+					day = tonumber(to:sub(-6, -5)), map = map }
+			end
+		end
+		holidays[#holidays + 1] = holiday
+		for id in ids:gmatch("%d+") do holidayOf[tonumber(id)] = holiday end
+	end
+	return holidayOf
+end
+
+-- Realm time now as numbers: YYYYMMDDhhmm, MMDDhhmm, the weekday (1 = Sunday), hhmm; nil when the client does not say.
+local function RealmTime()
+	local t = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and ns.Call(C_DateAndTime.GetCurrentCalendarTime)
+	if type(t) ~= "table" then return nil end
+	local year, month, day, hour, minute = Plain(t.year, "number"), Plain(t.month, "number"), Plain(t.monthDay, "number"), Plain(t.hour, "number"), Plain(t.minute, "number")
+	if not (year and month and day and hour and minute) then return nil end
+	local short = month * 1000000 + day * 10000 + hour * 100 + minute
+	return year * 100000000 + short, short, Plain(t.weekday, "number"), hour * 100 + minute
+end
+
+local function Runs(w, full, short, weekday, clock)
+	if w.weekday then return weekday == w.weekday and clock >= w.from and clock < w.to end
+	local now = w.yearly and short or full
+	if w.from <= w.to then return now >= w.from and now < w.to end
+	return now >= w.from or now < w.to -- over New Year
+end
+
+-- Which holidays run, read again after 30 s. A change (one begins or ends while you play) makes everything read again.
+local function Running()
+	local at = GetTime()
+	if runningAt and at >= runningAt and at - runningAt < 30 then return running end
+	HolidayIndex()
+	local full, short, weekday, clock = RealmTime()
+	local now, names = {}, {}
+	for _, holiday in ipairs(full and holidays or {}) do
+		for i, w in ipairs(holiday.windows) do
+			if Runs(w, full, short, weekday, clock) then now[holiday] = w names[#names + 1] = holiday.key .. i break end
+		end
+	end
+	local key = table.concat(names, " ")
+	local changed = runningKey ~= nil and key ~= runningKey
+	running, runningAt, runningKey = now, at, key
+	if changed and AQ.Soon and AQ.Listening() then AQ.Soon() end
+	return running
+end
+function AQ.ForgetHolidays() runningAt, runningKey = nil, nil end -- docs/harness: as at login
+
+-- The holiday of quest id while it runs and Holiday quests is on: the holiday, its window; else nil.
+local function HolidayNow(id)
+	local holiday = HolidayIndex()[id]
+	local w = holiday and Running()[holiday]
+	if not w then return nil end
+	local db = Settings()
+	if db and db.holidayQuests == false then return nil end
+	return holiday, w
+end
+AQ.HolidayNow = HolidayNow
+
+-- "Winter Veil, until 2 January" (a weekly one, the fishing contest: until its hour).
+local function HolidayText(holiday, w)
+	if w.weekday then return ("%s, until %02d:%02d"):format(holiday.name, math.floor(w.to / 100), w.to % 100) end
+	return ("%s, until %d %s"):format(holiday.name, w.day or 0, MONTH_NAMES[w.month] or "?")
 end
 
 --------------------------------------------------------------------------------
@@ -362,9 +480,18 @@ local function ItemCount(item)
 	return Plain(count, "number") or 0
 end
 
--- RequiredCondition: r<q> rewarded, t<q> in the log, n<q> neither, i<item>x<n> items, l<lvl> level, ? true,
--- &(a;b) all, |(a;b) any, !a not. Parsed once per text into a tree (the locked quests, LockedQuests.lua, walk the same
--- tree for the quests it asks for): { op = "and" | "or" | "not", ... } or { atom = "r" | "t" | "n" | "i" | "l" | "?", id, n }.
+-- The character knows spell id (riding, for the first-mount quests); unknown: not held against the quest.
+local function KnowsSpell(id)
+	local known
+	if C_SpellBook and C_SpellBook.IsSpellKnown then known = ns.Call(C_SpellBook.IsSpellKnown, id)
+	elseif IsPlayerSpell then known = ns.Call(IsPlayerSpell, id) end
+	if type(known) ~= "boolean" or issecret(known) then return true end
+	return known
+end
+
+-- RequiredCondition: r<q> rewarded, t<q> in the log, n<q> neither, i<item>x<n> items, l<lvl> level, s<spell> knows the
+-- spell, ? true, &(a;b) all, |(a;b) any, !a not. Parsed once per text into a tree (the locked quests, LockedQuests.lua, walk the same
+-- tree for the quests it asks for): { op = "and" | "or" | "not", ... } or { atom = "r" | "t" | "n" | "i" | "l" | "s" | "?", id, n }.
 local condTrees = {}
 local function CondTree(expr)
 	local known = condTrees[expr]
@@ -384,7 +511,7 @@ local function CondTree(expr)
 			return node
 		end
 		if ch == "?" then i = i + 1 return { atom = "?" } end
-		local kind, id, n = expr:match("^([rtnil])(%d+)x?(%d*)", i)
+		local kind, id, n = expr:match("^([rtnils])(%d+)x?(%d*)", i)
 		if not kind then i = #expr + 1 return { atom = "?" } end
 		i = i + #kind + #id + (n ~= "" and (#n + 1) or 0)
 		return { atom = kind, id = tonumber(id), n = tonumber(n) }
@@ -412,6 +539,7 @@ local function Eval(node, c)
 	if kind == "n" then return not c.done[id] and not c.log[id] end
 	if kind == "i" then return ItemCount(id) >= (node.n or 1) end
 	if kind == "l" then return c.level >= id end
+	if kind == "s" then return KnowsSpell(id) end
 	return true
 end
 local function Cond(expr, c) return Eval(CondTree(expr), c) end
@@ -425,6 +553,11 @@ AQ.CondTree, AQ.Eval = CondTree, Eval
 local function Why(q, c, opts)
 	if c.done[q.id] and q.flags % 2 ~= 1 then return "done" end
 	if c.log[q.id] then return "in log" end
+	if q.flags >= FLAG_HOLIDAY then
+		if Flagged(q, FLAG_CLOSED) then return "closed" end
+		if Flagged(q, FLAG_HOLIDAY) and not HolidayNow(q.id) then return "holiday" end
+		if Flagged(q, FLAG_HELD) and not (opts and opts.soft) then return "held" end
+	end
 	if c.level < q.min and not (opts and opts.anyLevel) then return "level" end
 	if q.max > 0 and c.level > q.max then return "max level" end
 	if q.side ~= 0 and q.side ~= c.side then return "side" end
@@ -495,15 +628,18 @@ local function Offers(key)
 	local c = Character()
 	for _, id in ipairs(starterQuests and starterQuests[key] or {}) do
 		local q = Quest(id)
-		-- Not in the client's quest table (flag 16) and not a repeatable turn-in (those the table never lists): left out
-		-- (report 2026-11-07: "[1] WRIGGLE.", a Forever quest no player can take, had six pins in Undercity's canals).
-		-- A quest the server says does not exist (QUEST_DATA_LOAD_RESULT false) is left out too.
-		local unreal = (q and q.flags % 32 >= 16 and q.flags % 2 == 0) or gone[id]
-		if q and not unreal and Why(q, c) == "ok" then
+		-- A quest the server says does not exist (QUEST_DATA_LOAD_RESULT false) is left out. (Until 2026-12-16 also one
+		-- without a completion bit in the client's table: that was no sign of a gone quest - those are repeatable.)
+		if q and not gone[id] and Why(q, c) == "ok" then
 			local repeatable = q.flags % 4 >= 1 -- 1 repeatable, 2 daily
 			local trivial = Trivial(q, c)
 			local kind = trivial and (repeatable and KIND_TRIVIAL_REPEAT or KIND_TRIVIAL) or (repeatable and KIND_REPEAT or KIND_NORMAL)
-			list[#list + 1] = { id = id, kind = kind, level = q.level, daily = q.flags % 4 >= 2, repeatable = repeatable }
+			local offer = { id = id, kind = kind, level = q.level, daily = q.flags % 4 >= 2, repeatable = repeatable }
+			if Flagged(q, FLAG_HOLIDAY) then
+				offer.holiday, offer.window = HolidayNow(id)
+				if offer.holiday and offer.holiday.maps then list.moves = true end
+			end
+			list[#list + 1] = offer
 		end
 	end
 	table.sort(list, function(a, b) if a.kind ~= b.kind then return a.kind < b.kind end return a.level > b.level end)
@@ -512,14 +648,37 @@ local function Offers(key)
 end
 AQ.Offers = function(key) if not Load() then return {} end return Offers(key) end
 
+-- A starter's offers where it stands on data map mapID: without those of a holiday that moves and is somewhere else this
+-- time (the Darkmoon Faire's people have a place in Elwynn and one in Mulgore; its heralds in the cities always stand).
+local function OffersAt(key, mapID)
+	local list = Offers(key)
+	if not list.moves then return list end
+	local here = {}
+	for _, offer in ipairs(list) do
+		local maps = offer.holiday and offer.holiday.maps
+		if not (maps and maps[mapID]) or offer.window.map == mapID then here[#here + 1] = offer end
+	end
+	return here
+end
+
+-- The picture of the holiday a list of offers has, and how much of its texture it fills (Blizzard's calendar pictures,
+-- files 235443 to 235485: 0.7109 of it); nil without one.
+local function HolidayIcon(offers)
+	for _, offer in ipairs(offers) do
+		local icon = offer.holiday and offer.holiday.icon
+		if icon then return icon, icon >= 235443 and icon <= 235485 and 0.7109 or nil end
+	end
+	return nil
+end
+
 -- For the locked quests (Modules/Guide/LockedQuests.lua): the same data and the same character, never a copy.
 AQ.Load = Load
 AQ.Character = function() return Character() end
 AQ.Group = function(g) if not Load() then return nil end return Group(g) end
 AQ.QuestsOf = function(key) if not Load() then return {} end return starterQuests[key] or {} end
 AQ.GiverName = function(key) if not Load() then return nil end return GiverName(key) end
--- Not in the client's quest table and not repeatable, or the server said there is no such quest (Offers' rule).
-AQ.Unreal = function(q) return (q.flags % 32 >= 16 and q.flags % 2 == 0) or gone[q.id] == true end
+-- The server said there is no such quest (Offers' rule).
+AQ.Unreal = function(q) return gone[q.id] == true end
 
 -- Starters that stand only inside an instance (Data/AvailableQuests.lua .inside) and the instances (.instances):
 -- AQ.Inside(key) -> the instance's map id or nil; AQ.Instance(map) -> { name, c, wx, wy } (no c without an entrance).
@@ -626,6 +785,8 @@ AQ.TitleKnown, AQ.Title = TitleKnown, Title
 -- Every offer's title asked for ahead of the hover (the map's draw, the minimap's pins).
 local function AskTitles(offers) for _, offer in ipairs(offers) do TitleKnown(offer.id) end end
 
+local LOW_LEVEL, WALKS = "Low level", "Walks a path"
+AQ.LOW_LEVEL, AQ.WALKS = LOW_LEVEL, WALKS
 local function LevelColor(level)
 	local color = level and level > 0 and ns.Call(GetQuestDifficultyColor, level)
 	if type(color) == "table" and color.r then return color.r, color.g, color.b end
@@ -642,17 +803,52 @@ local function Tooltip(tooltip, data)
 			break
 		end
 		local r, g, b = LevelColor(offer.level)
-		local tag = offer.daily and "Daily" or offer.repeatable and "Repeatable" or ""
+		-- ("Low level": the game's own word for a quest far under the character, Blizzard's trivial rule - report
+		-- 20261224-051234: "...")
+		local tag = offer.holiday and HolidayText(offer.holiday, offer.window) or offer.daily and "Daily" or offer.repeatable and "Repeatable"
+			or offer.kind == KIND_TRIVIAL and LOW_LEVEL or ""
 		local level = offer.level > 0 and ("[" .. offer.level .. "] ") or ""
 		tooltip:AddDoubleLine(IconMarkup(offer.kind) .. level .. Title(offer.id), tag, r, g, b, 0.52, 0.54, 0.57)
 	end
 	-- the giver's locked quests, greyed with the lock (Modules/Guide/LockedQuests.lua; only while they are shown)
 	local LQ = ns.LockedQuests
 	if LQ and LQ.TooltipLines and data.key then LQ.TooltipLines(tooltip, data) end
+	-- (a giver who walks: the path is drawn while his marker is pointed at, Patrols.lua; asked for here, at the hover,
+	-- so no map draw reads the world data for it)
+	local place, Patrols = data.place, ns.Patrols
+	if place and Patrols and Patrols.Near and #Patrols.Near(data.title, place.mapID, place.x, place.y) > 0 then
+		tooltip:AddLine(WALKS, 0.52, 0.54, 0.57)
+	end
 	tooltip:AddLine(" ")
 	tooltip:AddLine("Click: guide me", 0.52, 0.54, 0.57)
 end
 AQ.Tooltip = Tooltip
+
+-- A giver's row in a stack's tooltip (NavigationMap.lua Member; 0.99.624, the same report over Cork and Rigger
+-- Gizelton's stack: "..." - the row named the quest in grey, without its
+-- level): the giver, and his best quest as in his own tooltip - "[38] Gizelton Caravan" in the quest's difficulty
+-- colour. tag (the stack's tracked face, "Tracked"): the giver under it, then every quest on a line of its own.
+local function StackLines(tooltip, data, tag)
+	local offers = data.offers or {}
+	local first = offers[1]
+	local icon = IconMarkup(first and first.kind or KIND_NORMAL)
+	if tag or not first then
+		tooltip:AddDoubleLine(icon .. (data.title or GIVER), tag or "", 1, 1, 1, 1, 0.82, 0)
+		for i, offer in ipairs(offers) do
+			if i > MAX_LINES then break end
+			local r, g, b = LevelColor(offer.level)
+			tooltip:AddLine("    " .. (offer.level > 0 and ("[" .. offer.level .. "] ") or "") .. Title(offer.id), r, g, b)
+		end
+		return
+	end
+	local r, g, b = LevelColor(first.level)
+	local text = (first.level > 0 and ("[" .. first.level .. "] ") or "") .. Title(first.id)
+	-- (the words too, as Blizzard's own quest lists write a quest far under the character: "... (low level)")
+	if first.kind == KIND_TRIVIAL or first.kind == KIND_TRIVIAL_REPEAT then text = text .. " (low level)" end
+	if #offers > 1 then text = text .. " +" .. (#offers - 1) end
+	tooltip:AddDoubleLine(icon .. (data.title or GIVER), text, 1, 1, 1, r, g, b)
+end
+AQ.StackLines = StackLines
 
 --------------------------------------------------------------------------------
 -- The world map layer
@@ -676,7 +872,8 @@ function Spawns(uiMap)
 	local text = Data and Data.pins and Data.pins[uiMap]
 	if type(text) == "string" then
 		for key, coords in text:gmatch("([no]%d+)=(%S+)") do
-			for x, y in coords:gmatch("(%d+),(%d+)") do list[#list + 1] = { key = key, x = tonumber(x) / 1000, y = tonumber(y) / 1000 } end
+			-- (x and y in ten-thousandths of the map: Data/AvailableQuests.lua)
+			for x, y in coords:gmatch("(%d+),(%d+)") do list[#list + 1] = { key = key, x = tonumber(x) / 10000, y = tonumber(y) / 10000 } end
 		end
 	end
 	spawnsOf[uiMap] = list
@@ -735,10 +932,12 @@ local function Provider(mapID)
 	if not MapOn() or not Load() then return nil end
 	local questMap = QuestMap(mapID)
 	if not questMap then return nil end
+	Running() -- (a holiday that began or ended since the last draw)
 	local out = {}
 	local before, now = seenOn[mapID], {}
 	for _, s in ipairs(SpawnsOn(mapID)) do
-		local offers = Offers(s.key)
+		local offers = OffersAt(s.key, s.mapID)
+		local picture, used = HolidayIcon(offers)
 		local kind = BestKind(offers)
 		if kind then
 			AskTitles(offers)
@@ -751,7 +950,11 @@ local function Provider(mapID)
 				scale = (kind >= KIND_TRIVIAL and MAP_SIZE_LOW or MAP_SIZE) / 18,
 				-- the quest's name, not its count (the user 2026-12-06, report 060221: "..."): a stack's row and the header show it; more than one: the first and +N
 				lines = { OffersLine(offers) },
+				ringIcon = picture, ringUsed = used, -- the holiday's small round picture at the "!"'s foot (NavigationMap.lua)
 				offers = offers, tooltip = Tooltip, kind = "availableQuest", key = s.key,
+				-- (0.99.624) a stack's row with the quest's level and colour; a giver with only low-level quests after the
+				-- others in a stack (NavigationMap.lua ByPrio)
+				stackLines = StackLines, low = kind >= KIND_TRIVIAL or nil,
 				place = { mapID = s.mapID, x = s.sx, y = s.sy, title = title },
 				-- became available since this map was last drawn (not the first draw of the map: everything is new then)
 				arrive = before ~= nil and not before[id] or nil,
@@ -852,8 +1055,21 @@ local function PlacePin(spot, offers, kind, x, y, alpha)
 		local look = Look(kind)
 		if look.atlas then pin.icon:SetAtlas(look.atlas) else pin.icon:SetTexture(look.file) end
 		pin.icon:SetVertexColor(look.color[1], look.color[2], look.color[3])
-		local size = kind >= KIND_TRIVIAL and MINI_SIZE_LOW or MINI_SIZE
-		pin:SetSize(size, size)
+		pin.size = kind >= KIND_TRIVIAL and MINI_SIZE_LOW or MINI_SIZE
+	end
+	local size = pin.size or MINI_SIZE
+	if pin.drawnSize ~= size then pin.drawnSize = size pin:SetSize(size, size) end
+	local ring, filled = HolidayIcon(offers)
+	if pin.ringIcon ~= ring then
+		pin.ringIcon = ring
+		if ring then
+			if not pin.ring then
+				pin.ring = ns.Widgets.RingIcon(pin, 10, pin:GetFrameLevel() + 1)
+				pin.ring:SetPoint("CENTER", pin, "BOTTOMRIGHT", 0, 3)
+			end
+			pin.ring:SetIcon(ring, filled)
+		end
+		if pin.ring then pin.ring:SetShown(ring ~= nil) end
 	end
 	AskTitles(offers)
 	local title = GiverName(spot.key) or GIVER
@@ -895,12 +1111,14 @@ local function DrawMinimap(shared)
 	local v = (shared == true and MM.FrameView) and MM.FrameView() or MM.View()
 	if not v then HideAll() return false end
 	Layer()
+	local Tk = ns.MinimapTick if Tk and Tk.Anchor then Tk.Anchor(layer, v, pins) end -- (where these pins are drawn from: the glide, MinimapTick.lua)
+	Running() -- (a holiday that began or ended since the last draw)
 	used = 0
 	local reach = v.yards * 1.42
 	for _, spot in ipairs(Spots(v.continent)) do
 		local dn, dw = spot.north - v.north, spot.west - v.west
 		if dn * dn + dw * dw <= reach * reach then
-			local offers = Offers(spot.key)
+			local offers = OffersAt(spot.key, spot.place.mapID)
 			local kind = BestKind(offers)
 			if kind and ns.LogQuests and ns.LogQuests.NearPoint and ns.LogQuests.NearPoint(TurnInPoints(), v.continent, spot.north, spot.west, TURNIN_NEAR) then
 				kind = nil -- (a turn-in of yours stands here: the game's own "?" keeps the spot)
@@ -1075,6 +1293,11 @@ local function Probe()
 			if name:lower():find("quest") then tracked[#tracked + 1] = name .. (info.active and " (on)" or " (off)") end
 		end
 	end
+	do
+		local on = {}
+		for holiday, w in pairs(Running()) do on[#on + 1] = HolidayText(holiday, w) end
+		P(("  realm time %s, holidays on: %s"):format(tostring((RealmTime())), #on > 0 and table.concat(on, "; ") or "none"))
+	end
 	P("  minimap tracking with 'quest': " .. (#tracked > 0 and table.concat(tracked, ", ") or "none"))
 	local c = Character()
 	P(("  you: level %d, race %d, class %d, side %d, %d quests rewarded, %d in the log, trivial range %s"):format(c.level, c.race, c.cls, c.side,
@@ -1088,7 +1311,7 @@ local function Probe()
 	if questMap and Load() then
 		for _, s in ipairs(SpawnsOn(mapID)) do
 			givers = givers + 1
-			local offers = Offers(s.key)
+			local offers = OffersAt(s.key, s.mapID)
 			if #offers > 0 then
 				shown = shown + 1
 				if #sample < 5 then sample[#sample + 1] = (GiverName(s.key) or s.key) .. ": " .. Title(offers[1].id) .. (#offers > 1 and (" +" .. (#offers - 1)) or "") end

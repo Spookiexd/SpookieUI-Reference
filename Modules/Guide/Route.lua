@@ -1060,6 +1060,8 @@ local function InstanceEntrance()
 	return nil
 end
 
+R.InstanceEntrance = InstanceEntrance -- Navigation.lua: the way back to a corpse inside
+
 -- A flight leg's stops and its whole line (2026-11-15): the taxi flies on through the stops by itself, so consecutive
 -- flights are one leg, "Fly to Gadgetzan" - its stops (the names, for the arrow's tooltip) and its points from the
 -- flight master through each stop to the landing (leg.hops, for a line along the real way) from the network.
@@ -1105,6 +1107,7 @@ function R.Plan(target)
 		local at = R.ZoneAt(tc, tx, ty)
 		if at and at ~= goalZone and Graph().zones[at] and R.SmallerZone(at, goalZone) then goalZone = at end
 	end
+	goalZone = ns.Nav.GroundZone(tc, tx, ty) or goalZone -- (whatever map the point was given on)
 	-- A point right at a zone exit's mouth is in that exit's zone (the exit stands on its own zone's side of the border),
 	-- whatever map it was given on or the continent answers there - zone maps overlap at borders. Report
 	-- 20261117-184624: Salfa stands at Winterspring's end of the Timbermaw Hold tunnel, where the continent map says

@@ -302,7 +302,7 @@ end
 
 local function Selectable(element) return element and element.kind ~= "header" and element.kind ~= "note" end
 
--- The bar on a key (nil: hidden). animate: slide from where it is.
+-- The bar on a key (nil: hidden). animate: it fades out where it is and in at the key (Motion.Hop).
 local function PlaceBar(list, animate, duration)
 	local bar = list.bar
 	local key = list.selected
@@ -322,7 +322,8 @@ local function PlaceBar(list, animate, duration)
 	bar:SetHeight(element.height)
 	local from = bar.drawY
 	if animate and bar:IsShown() and from and from ~= y and not Calm() then
-		Motion.Run(bar, "y", duration or SELECT_SLIDE, 0, function(p) SetY(bar, from + (y - from) * p) end)
+		Motion.Stop(bar, "y")
+		Motion.Hop(bar, "alpha", bar, function() SetY(bar, y) end) -- never slides across rows (Motion.Hop)
 	else
 		Motion.Stop(bar, "y")
 		SetY(bar, y)
@@ -467,6 +468,12 @@ function L.ScrollTo(list, key)
 		local maxScroll = math.max(0, (list.total or 0) + 6 - list.height)
 		list.scroll:SetVerticalScroll(math.max(0, math.min(maxScroll, y - math.floor(list.height / 3))))
 	end
+	L.Bind(list)
+end
+
+-- The scroll as it stood before, as far as the list goes now.
+function L.SetScroll(list, y)
+	list.scroll:SetVerticalScroll(math.max(0, math.min(math.max(0, (list.total or 0) + 6 - list.height), y or 0)))
 	L.Bind(list)
 end
 

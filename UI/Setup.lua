@@ -2838,7 +2838,7 @@ end
 
 -- A small notice at the top of the screen (Profiles: a follower's own profile, its main's changes): a title, a line or
 -- two, OK or one action first and Later after it (docs/DESIGN.md 4 "Answers"). opts: { title, text, button, onButton,
--- other, reload, danger }; danger: the action's label in `danger` (a delete); reload = true puts the secure
+-- other, onOther, reload, danger }; onOther runs after the second button hid the notice (Esc runs nothing); danger: the action's label in `danger` (a delete); reload = true puts the secure
 -- /reload button over the action button (Setup.CoverWithReload). With the options window open it comes
 -- up in the middle of that window, over a dim layer that holds the window's clicks until it is answered (report
 -- 2026-10-10: it opened behind the window, which is in FULLSCREEN_DIALOG).
@@ -2915,7 +2915,12 @@ function Setup.Notice(opts)
 			end
 			notice:Hide()
 			if run then run() end
-		end), onOther = Guard(function() notice:Hide() end) })
+		end), onOther = Guard(function()
+			-- opts.onOther: the second button is an answer of its own (UI/AddonProfiles.lua's No), not only Later
+			local run = notice.onOther
+			notice:Hide()
+			if run then run() end
+		end) })
 		pair:SetPoint("BOTTOMRIGHT", -12, 12)
 		notice.answers, notice.ok, notice.later = pair, pair.main, pair.other
 		notice:HookScript("OnHide", function() Setup.Uncover(notice.ok) end)
@@ -2967,6 +2972,7 @@ function Setup.Notice(opts)
 	notice.answers:Set(opts.button or "OK", opts.other)
 	notice.answers:SetDanger(opts.danger)
 	notice.onButton = opts.onButton
+	notice.onOther = opts.onOther
 	local panel = ns.Panel and ns.Panel.Window and ns.Panel.Window()
 	notice:ClearAllPoints()
 	if panel and panel:IsShown() then

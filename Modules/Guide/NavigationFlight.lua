@@ -103,6 +103,7 @@ Nav.flightGeneration = 0 -- grows when the times may have changed (Route.lua kee
 local pairIndex -- loose from -> loose to -> { seconds, classic }: every source in one table (Nav.FlightPair)
 function Nav.ForgetFlightTimes() flightMemo, ownIndex, pairIndex = {}, nil, nil Nav.flightGeneration = Nav.flightGeneration + 1 end
 local function OwnTime(key)
+	Nav.CleanFlightTimes()
 	local own = Kit.DB() and Kit.DB().flights
 	if type(own) ~= "table" then return nil end
 	if own[key] then return own[key] end
@@ -126,6 +127,7 @@ local function AddPairs(times, classic)
 end
 function Nav.FlightPair(from, to)
 	if type(from) ~= "string" or type(to) ~= "string" then return nil end
+	Nav.CleanFlightTimes()
 	if not pairIndex then
 		pairIndex = {}
 		local faction = UnitFactionGroup and UnitFactionGroup("player")
@@ -293,6 +295,83 @@ local function TraceFlight(entry)
 	if #trace > TRACE_MAX then table.remove(trace, 1) end
 end
 
+-- A kept time no flight can have flown (0.99.528; report 20261217-002747: "..." - his Summit of Eternity > Orgrimmar was kept at 38 s, the time to Tainted
+-- Foothills, its first stop). A flight over several stops takes at least as long as the quickest chain of direct legs
+-- (Data/TaxiNetwork.lua): a leg at the time it was flown in, else at FAST yards a second, the fastest any direct leg was
+-- ever flown. Measured on his 153 kept times, 56 of them over stops: the eight that ended at a stop stand at 0.12 to
+-- 0.89 of that, every other at 0.96 or more - SHARE lies between. (0.99.511 asked the game for the route's stops and
+-- the Classic table for its time; a route to a place Classic did not have passed.) Your own times are gone through once
+-- a session, at the first question for a flight's time; a time seen to arrive stays, and so does a direct leg's.
+local FAST, SHARE = 53, 0.92
+local function Legs(own)
+	local net, side = ns.Data.TaxiNetwork, UnitFactionGroup and UnitFactionGroup("player")
+	if not net or not (side == "Horde" or side == "Alliance") then return nil end
+	local forever, flown = ns.Data.FlightsForever and ns.Data.FlightsForever[side], {}
+	for key, seconds in pairs(own) do flown[LooseKey(key)] = seconds end
+	local mine, names, out = side == "Horde" and "H" or "A", {}, {}
+	for id, node in pairs(net.nodes) do
+		if node[6] == mine or node[6] == "B" then
+			names[id] = LooseName(node[1])
+			out[names[id]] = out[names[id]] or {}
+		end
+	end
+	for _, leg in ipairs(net.legs) do
+		local from, to = names[leg[1]], names[leg[2]]
+		if from and to then
+			local key = from .. " > " .. to
+			out[from][to] = flown[key] or RouteTime(forever, key, true) or leg[3] / FAST
+		end
+	end
+	return out
+end
+-- Seconds of the quickest chain from a node to every node it reaches.
+local function Quickest(legs, from)
+	local best, done = { [from] = 0 }, {}
+	while true do
+		local node
+		for name, seconds in pairs(best) do
+			if not done[name] and (not node or seconds < best[node]) then node = name end
+		end
+		if not node then return best end
+		done[node] = true
+		for name, seconds in pairs(legs[node] or NONE) do
+			if not best[name] or best[node] + seconds < best[name] then best[name] = best[node] + seconds end
+		end
+	end
+end
+-- The quickest a route can be when `seconds` is too short for it, else nil. chains: the answers of one round, kept.
+local function TooShort(legs, chains, key, seconds)
+	local from, to = LooseKey(key):match("^(.-) > (.+)$")
+	if not (from and legs[from]) or legs[from][to] then return nil end
+	chains[from] = chains[from] or Quickest(legs, from)
+	local least = chains[from][to]
+	return least and seconds < least * SHARE and least or nil
+end
+function Nav.FlightTooShort(key, seconds)
+	local legs = Legs(Kit.DB() and Kit.DB().flights or NONE)
+	return legs ~= nil and TooShort(legs, {}, key, seconds) ~= nil
+end
+local cleaned -- the settings table gone through
+function Nav.CleanFlightTimes()
+	local own = Kit.DB() and Kit.DB().flights
+	if type(own) ~= "table" or own == cleaned then return end
+	local legs = Legs(own)
+	if not legs then return end
+	cleaned = own
+	local sure, chains, gone = Kit.DB().flightsSure, {}, {}
+	for key, seconds in pairs(own) do
+		if not (type(sure) == "table" and sure[key]) then
+			local least = TooShort(legs, chains, key, seconds)
+			if least then gone[key] = least end
+		end
+	end
+	for key, least in pairs(gone) do
+		TraceFlight({ key = key, dropped = own[key], least = math.floor(least + 0.5) })
+		own[key] = nil
+	end
+	if next(gone) then Nav.ForgetFlightTimes() end
+end
+
 -- 0.99.511 (report 20261213-091813: "..." - his own time for Ratchet > Orgrimmar was 69 s, the time to the Crossroads; it had
 -- been 210 until late November): a flight can end at a stop on its way - the game's own button on a flight asks for
 -- it (TaxiRequestEarlyLanding, Blizzard_ActionBar VehicleLeaveButton.lua) - and what it took until then was kept as
@@ -301,7 +380,7 @@ end
 -- arrived, as before. The line is chosen, not measured: every flight's trace entry carries `left` and `start` (yards),
 -- so the next report says how far from a node's map point real arrivals end.
 -- A time kept from a flight SEEN to arrive is marked in the settings' flightsSure: the check on kept times further
--- down (MeasuredTime) is for those kept before this, and leaves these alone.
+-- down (Nav.CleanFlightTimes) is for the others, and leaves these alone.
 local LAND_NEAR = 300
 local function LandedShort(left)
 	local start = flight.startDistance
@@ -314,7 +393,7 @@ local function EndFlight(unsaved)
 	if not flight then return end
 	local seconds = GetTime() - flight.started
 	local left = not flight.sample and flight.place and Nav.Measure(flight.place) or nil
-	local short = not flight.sample and not unsaved and LandedShort(left)
+	local short = not flight.sample and not unsaved and (LandedShort(left) or left == nil and Nav.FlightTooShort(flight.key, seconds))
 	if not flight.sample and not unsaved then
 		TraceFlight({ key = flight.key, hops = flight.hops, source = flight.source, expected = flight.expected, seconds = math.floor(seconds + 0.5),
 			left = left and math.floor(left + 0.5) or nil, start = flight.startDistance and math.floor(flight.startDistance + 0.5) or nil,
@@ -416,66 +495,11 @@ local function HopSeconds(hops)
 	return total
 end
 
--- (0.99.511) The times kept before that: a measured time - yours, or the Forever table's, which was made from kept
--- times - that is no longer than the way to the route's LAST STOP is a flight that ended at a stop. The way there:
--- the sum of the hops before the last. Such a time of yours is taken out of the settings, the table's is passed
--- over; the route then reads as one not flown yet - the Classic table, the hops' sum - until a flight that gets
--- there is timed.
--- (A flight that does not stop passes a stop a little sooner than the hops' sum says, and no hop is under 50 s: a
--- whole route's time stands well over this line.)
--- A stop that only the Classic table times may be timed too long there (Forever flies some routes in 0.57 to 0.78 of
--- the Classic time), so its word counts only when the Classic table's own time for the WHOLE route stands well over
--- the kept one too: under STOP_CLASSIC of it. His three of 2026-12-13, all ended at the Crossroads: Ratchet >
--- Orgrimmar 69 (the stop 68, flown; the route 210), Ratchet > Camp Taurajo 69 (68; 158), Zoram'gar Outpost > Thunder
--- Bluff 228 (the stop 228, Classic; the route 410).
-local STOP_SLACK, STOP_CLASSIC = 5, 0.75
-local function ToLastStop(hops)
-	if not hops or #hops < 2 then return nil end
-	local total, guess = 0, false
-	for i = 1, #hops - 1 do
-		local seconds, estimate = Nav.FlightSeconds(hops[i][1], hops[i][2])
-		if not seconds then return nil end
-		total, guess = total + seconds, guess or estimate == true
-	end
-	return total, guess
-end
-local function DropOwn(key, seconds, stop)
-	local own = Kit.DB() and Kit.DB().flights
-	if type(own) ~= "table" then return end
-	local loose = LooseKey(key)
-	local sure = Kit.DB().flightsSure
-	for known in pairs(own) do
-		if known == key or LooseKey(known) == loose then
-			own[known] = nil
-			if type(sure) == "table" then sure[known] = nil end
-		end
-	end
-	Nav.ForgetFlightTimes()
-	TraceFlight({ key = key, dropped = seconds, stop = stop })
-end
--- The route's measured time: yours, else the Forever table's - each only when it can be the route's.
-local function MeasuredTime(key, hops)
+-- The route's measured time: yours, else the Forever table's (import-flights.js holds its rows against the same rule).
+local function MeasuredTime(key)
+	Nav.CleanFlightTimes()
 	local faction = UnitFactionGroup and UnitFactionGroup("player")
-	local own = RouteTime(Kit.DB() and Kit.DB().flights, key)
-	local forever = RouteTime(ns.Data.FlightsForever and ns.Data.FlightsForever[faction or ""], key, true)
-	if not (own or forever) then return nil end
-	local stop, guess = ToLastStop(hops)
-	if stop then
-		local classic = guess and RouteTime(ns.Data.Flights and ns.Data.Flights[faction or ""], key, true) or nil
-		local function EndsAtStop(seconds)
-			if seconds > stop + STOP_SLACK then return false end
-			return not guess or (classic ~= nil and seconds < classic * STOP_CLASSIC)
-		end
-		-- (one kept from a flight seen to arrive is the route's, whatever the hops add up to: over three hops or more
-		-- their sum can run tens of seconds long)
-		local sure = Kit.DB() and Kit.DB().flightsSure
-		if own and not (type(sure) == "table" and sure[key]) and EndsAtStop(own) then
-			DropOwn(key, own, stop)
-			own = nil
-		end
-		if forever and EndsAtStop(forever) then forever = nil end
-	end
-	return own or forever
+	return RouteTime(Kit.DB() and Kit.DB().flights, key) or RouteTime(ns.Data.FlightsForever and ns.Data.FlightsForever[faction or ""], key, true)
 end
 
 local function StartFlight()
@@ -486,7 +510,7 @@ local function StartFlight()
 	local key = pending.from .. " > " .. pending.to
 	local faction = UnitFactionGroup("player")
 	local data = ns.Data
-	local known = MeasuredTime(key, pending.hops)
+	local known = MeasuredTime(key)
 	local classic = not known and RouteTime(data.Flights and data.Flights[faction], key, true) or nil
 	local summed = not (known or classic) and HopSeconds(pending.hops) or nil
 	flight = { key = key, to = pending.to, started = GetTime(), expected = known or classic or summed, classic = (classic or summed) ~= nil,
@@ -517,10 +541,9 @@ function Nav.TaxiSeconds(slot)
 		if node.slotIndex == slot then to = node end
 	end
 	if not (from and to) or from == to then return nil end
-	-- (0.99.511: a measured time only when it can be the route's - MeasuredTime; then the Classic table, then the hops)
 	local hops = Hops(slot, nodes)
 	local key = from.name .. " > " .. to.name
-	local seconds = MeasuredTime(key, hops)
+	local seconds = MeasuredTime(key)
 	if seconds then return seconds, false end
 	local faction = UnitFactionGroup and UnitFactionGroup("player")
 	seconds = RouteTime(ns.Data.Flights and ns.Data.Flights[faction or ""], key, true)

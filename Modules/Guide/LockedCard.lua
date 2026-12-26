@@ -164,7 +164,7 @@ Card.Pip = Pip
 
 local function Build()
 	if card then return card end
-	local f = CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate")
+	local f = ns.Style.SolidPlate(CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate"))
 	f:SetFrameStrata("TOOLTIP")
 	f:SetClampedToScreen(true)
 	f:EnableMouse(false)

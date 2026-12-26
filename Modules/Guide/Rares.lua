@@ -791,7 +791,7 @@ do
 	end
 
 	function Build()
-		win = CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate")
+		win = ns.Style.SolidPlate(CreateFrame("Frame", nil, UIParent, "TooltipBackdropTemplate"))
 		win:SetSize(204, 52)
 		win:SetFrameStrata("MEDIUM")
 		win:SetClampedToScreen(true)
@@ -898,7 +898,7 @@ do
 		win.close:SetPoint("TOPRIGHT", -3, -3)
 		win.close:SetScript("OnClick", Guard(function() Rares.StopFromButton() end))
 
-		strip = CreateFrame("Frame", nil, win, "TooltipBackdropTemplate")
+		strip = ns.Style.SolidPlate(CreateFrame("Frame", nil, win, "TooltipBackdropTemplate"))
 		strip:SetHeight(18)
 		StripAt(0)
 		strip.text = strip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1880,7 +1880,9 @@ do
 		local shown, names = list, nil
 		if kill.quest then
 			shown, names = {}, {}
-			for _, t in ipairs(list) do if t.quest == kill.quest then shown[#shown + 1] = t names[#names + 1] = t.name end end
+			-- (0.99.524) in a dungeon a quest of the world outside shows only what is in sight
+			local here = qt.BelongsHere(kill.quest)
+			for _, t in ipairs(list) do if t.quest == kill.quest and (here or t.near) then shown[#shown + 1] = t names[#names + 1] = t.name end end
 			for _, t in ipairs(list) do if t.quest ~= kill.quest then names[#names + 1] = t.name end end
 		end
 		-- No followed quest: no button (0.99.337, the user 2026-12-02: "..."; it showed Grel'borg the Miser in the

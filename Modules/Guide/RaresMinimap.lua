@@ -471,6 +471,7 @@ local function Draw(v)
 	if not v then HideAll() return false end
 	drawn.continent, drawn.north, drawn.west, drawn.rotate, drawn.cos = v.continent, v.north, v.west, v.rotate, v.cos
 	Layer()
+	local Tk = ns.MinimapTick if Tk and Tk.Anchor then Tk.Anchor(layer, v, pins) end -- (where these pins are drawn from: the glide, MinimapTick.lua)
 	usedPins, usedMarks, usedLines = 0, 0, 0
 	local rim = AtRim(db)
 	local show = v.yards * (rim and RIM_RANGE or 1.42) -- 1.42: a square minimap's corners reach that far
@@ -586,6 +587,10 @@ end
 -- The minimap math, shared with the mailbox and spirit healer pins (Modules/Guide/MapExtras.lua): View() fills and
 -- returns the view (or nil, why), Project(view, north, west) gives minimap units, Inside(view, x, y) the shape test.
 MM.View, MM.Project, MM.Inside = View, Project, Inside
+
+-- (0.99.592-593 hid our quest givers and mailboxes where the game draws its own, measured at the Bloodhoof Wanted Poster:
+-- out to 0.78 of the view radius. Undercity showed the game draws an NPC's icon only once it has the NPC, much closer
+-- there: no icon at all in between - reports 20261222-013206 and 013323. Ours show always again, as large as the game's.)
 MM.FrameView = FrameView -- the same, read once per frame: for a layer's 10-a-second tick (LibraryBooks.lua, RouteLine.lua)
 MM.ToEdge = ToEdge -- the Library Books on the minimap hold a book past the edge at the rim (LibraryBooks.lua)
 

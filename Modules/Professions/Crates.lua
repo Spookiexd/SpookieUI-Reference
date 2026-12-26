@@ -13,10 +13,16 @@
 --     combat); then the Hand it in plate (the camp's turn-in NPC, the sealed crates waiting, the next buy, Guide me).
 --   * A pattern bought with Favor: its recipe's detail (item, reagents, where) with Price / To go / Standing.
 -- Unknown in the data (Artisan Favor, the Horde camp's exact spot, the blue crates) reads "unknown", never a guess.
--- Reads only: nothing is bought, used or handed in by addon code; Fill crate and Read label are the player's own
--- clicks on a SecureActionButtonTemplate (type item) laid over our button, parented to UIParent and placed by
--- coordinates (rulebook "Protected frames anchor only to frames", "Anchoring a protected frame restricts what it hangs
--- on"), hidden as the pointer leaves and at PLAYER_REGEN_DISABLED.
+-- Nothing is used or handed in by addon code; Fill crate and Read label are the player's own clicks on a
+-- SecureActionButtonTemplate (type item) laid over our button, parented to UIParent and placed by coordinates
+-- (rulebook "Protected frames anchor only to frames", "Anchoring a protected frame restricts what it hangs on"),
+-- hidden as the pointer leaves and at PLAYER_REGEN_DISABLED.
+-- Buying (0.99.579, the user 2026-12-19: "..."): the Buy button under Fill it with, the Auction House open. One click = one
+-- purchase, each its own hardware event (C_AuctionHouse.StartCommoditiesPurchase / PlaceBid are HasRestrictions): the
+-- bundle's missing units first, then the crate. The button names what the click buys and its price; that price is
+-- the cap - a quote over it is cancelled, never bought. One purchase in flight across Deals and this; nothing while
+-- Blizzard's own buy dialog is up. What is bought counts as owned from its success event (the planner's pending,
+-- PL.AddPending: Forever sends Auction House purchases by mail). Every step goes to SpookieUIAuctionDB.cratesTrace.
 local _, ns = ...
 
 local P = ns.Professions
@@ -100,12 +106,208 @@ function C.Pay(tier, green)
 end
 
 local function Count(id) return ns.Bags and ns.Bags.Count(id) or 0 end
+-- Bought and on its way (the mailbox, or a purchase not seen there yet): the planner's record (Planner.lua).
+function C.Coming(id)
+	local PL = ns.Planner
+	if not (PL and PL.InMail) then return 0 end
+	local ok, n = pcall(PL.InMail, id)
+	return ok and type(n) == "number" and n or 0
+end
+
+--------------------------------------------------------------------------------
+-- Buying on the Auction House (see the head)
+--------------------------------------------------------------------------------
+
+local buy          -- the purchase out: { id, units, cap, kind = "commodity" | "bid", step, auctionID, at }
+local found = {}   -- [itemID] = { auctionID, buyout, at } the cheapest auction an item search answered
+local searching    -- the itemID an item search is out for
+local BUY_SLACK = 1.02 -- (the ladder keeps a step's average unit: a quote may be a hair over it)
+local FOUND_FRESH = 60
+
+local function Trace(text)
+	local store = ns.Auction and ns.Auction.Store and ns.Auction.Store()
+	if type(store) ~= "table" then return end
+	if type(store.cratesTrace) ~= "table" then store.cratesTrace = {} end
+	local t = store.cratesTrace
+	t[#t + 1] = date("%H:%M:%S") .. " " .. text
+	while #t > 40 do table.remove(t, 1) end
+end
+C.Trace = Trace
+
+function C.Buying() return buy ~= nil end
+local function AHOpen() local f = _G.AuctionHouseFrame return f and f:IsShown() and true or false end
+local function BlizzardDialogUp()
+	local f = _G.AuctionHouseFrame
+	local dialog = f and f.BuyDialog
+	return dialog and dialog.IsShown and dialog:IsShown() and true or false
+end
+local function OthersBusy() return ns.AuctionDeals and ns.AuctionDeals.Busy and ns.AuctionDeals.Busy() or false end
+local function Stackable(id)
+	local Sc = ns.AuctionScan
+	return Sc and Sc.IsStackable and Sc.IsStackable(id)
+end
+
+-- What the next click buys for this crate: { id, units, cap, kind } or nil, and why not (a word for the button).
+-- crateCost: the crate's price when it is still to be bought (not held), else nil.
+function C.NextBuy(crateID, crateCost)
+	local rows, best, favor, cheap = C.Bundles(crateID, nil, crateCost)
+	if not favor then best = cheap end
+	local b = best and rows[best]
+	if b and b.buy > 0 then
+		if not b.buyCost then return nil, "no price" end
+		return { id = b.id, units = b.buy, cap = b.buyCost, kind = Stackable(b.id) == false and "bid" or "commodity" }
+	end
+	if crateCost and Count(crateID) + C.Coming(crateID) == 0 then
+		return { id = crateID, units = 1, cap = crateCost, kind = Stackable(crateID) and "commodity" or "bid" }
+	end
+	return nil, "nothing to buy"
+end
+
+local events = CreateFrame("Frame")
+local EVENTS = { "COMMODITY_PRICE_UPDATED", "COMMODITY_PRICE_UNAVAILABLE", "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED",
+	"AUCTION_HOUSE_PURCHASE_COMPLETED", "AUCTION_HOUSE_SHOW_ERROR", "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_CLOSED" }
+local function Listen(on)
+	for _, e in ipairs(EVENTS) do
+		if on and C_EventUtils.IsEventValid(e) then events:RegisterEvent(e) elseif not on then events:UnregisterEvent(e) end
+	end
+end
+local function Changed() if ns.Recipes and ns.Recipes.Redraw then ns.Recipes.Redraw("refresh") end end
+local function Done(text)
+	if text then Trace(text) end
+	buy = nil
+	if not searching then Listen(false) end
+	Changed()
+end
+
+-- A purchase the server never answered is let go (10 s), so the button never hangs (one wait per press, no ticker).
+local function LetGoLater(token)
+	C_Timer.After(10, Guard(function() if buy == token then Done("no answer in 10 s: let go") end end))
+end
+
+-- A click on Buy (a hardware event: every C_AuctionHouse call that buys starts here).
+function C.BuyPress(next)
+	if buy or not next then return end
+	if not AHOpen() then Trace("press: the Auction House is shut") return end
+	if InCombatLockdown() or BlizzardDialogUp() or OthersBusy() then Trace("press: in the way") return end
+	local AH = C_AuctionHouse
+	if next.kind == "commodity" then
+		buy = { id = next.id, units = next.units, cap = math.floor(next.cap * BUY_SLACK + 0.5), kind = "commodity", step = "pricing", at = GetTime() }
+		Listen(true)
+		Trace(("press: %d x %d, cap %d"):format(next.units, next.id, buy.cap))
+		LetGoLater(buy)
+		AH.StartCommoditiesPurchase(next.id, next.units)
+	else
+		local f = found[next.id]
+		if f and GetTime() - f.at < FOUND_FRESH then
+			if f.buyout > math.floor(next.cap * BUY_SLACK + 0.5) then
+				Trace(("press: %d's cheapest is %d now, over %d: not bought"):format(next.id, f.buyout, next.cap))
+				found[next.id] = nil
+				Changed()
+				return
+			end
+			buy = { id = next.id, units = 1, cap = f.buyout, kind = "bid", step = "buying", auctionID = f.auctionID, at = GetTime() }
+			found[next.id] = nil
+			Listen(true)
+			Trace(("press: bid %d on auction %s for %d"):format(next.id, tostring(f.auctionID), f.buyout))
+			LetGoLater(buy)
+			AH.PlaceBid(f.auctionID, f.buyout)
+		else
+			-- the auctions are not known: this press searches them; the next press buys
+			searching = next.id
+			Listen(true)
+			Trace(("press: search %d"):format(next.id))
+			local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+			AH.SendSearchQuery(AH.MakeItemKey(next.id), sorts, true)
+		end
+	end
+	Changed()
+end
+
+local OnBuyEvent
+C.BuyEventForTest = function(event, a, b) OnBuyEvent(nil, event, a, b) end -- (docs/harness/recipesv2.lua)
+events:SetScript("OnEvent", Guard(function(...) OnBuyEvent(...) end))
+OnBuyEvent = (function(_, event, a, b)
+	if event == "AUCTION_HOUSE_CLOSED" then
+		if buy and buy.kind == "commodity" and buy.step == "pricing" then C_AuctionHouse.CancelCommoditiesPurchase() end
+		searching = nil
+		Done("the Auction House closed")
+		return
+	end
+	if event == "ITEM_SEARCH_RESULTS_UPDATED" then
+		if not searching then return end
+		local key = C_AuctionHouse.MakeItemKey(searching)
+		local info = C_AuctionHouse.GetItemSearchResultInfo(key, 1)
+		local buyout = info and Plain(info.buyoutAmount, "number")
+		if info and buyout then
+			found[searching] = { auctionID = info.auctionID, buyout = buyout, at = GetTime() }
+			Trace(("found %d: auction %s for %d"):format(searching, tostring(info.auctionID), buyout))
+		else
+			Trace(("found %d: no auction with a buyout"):format(searching))
+		end
+		searching = nil
+		if not buy then Listen(false) end
+		Changed()
+		return
+	end
+	if not buy then return end
+	if buy.kind == "commodity" then
+		if event == "COMMODITY_PRICE_UPDATED" then
+			if buy.step ~= "pricing" then return end
+			local total = Plain(b, "number")
+			if total and total <= buy.cap then
+				buy.step, buy.total = "buying", total
+				Trace(("quote %d <= cap %d: confirm"):format(total, buy.cap))
+				C_AuctionHouse.ConfirmCommoditiesPurchase(buy.id, buy.units)
+			else
+				Trace(("quote %s over cap %d: cancelled"):format(tostring(total), buy.cap))
+				C_AuctionHouse.CancelCommoditiesPurchase()
+				if ns.Print then ns.Print(("Not bought: the price went up to %s."):format(total and P.CoinShort(total) or "?")) end
+				Done()
+			end
+		elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then
+			if ns.Planner and ns.Planner.AddPending then ns.Planner.AddPending(buy.id, buy.units) end
+			Done(("bought %d x %d"):format(buy.units, buy.id))
+		elseif event == "COMMODITY_PRICE_UNAVAILABLE" or event == "COMMODITY_PURCHASE_FAILED" or event == "AUCTION_HOUSE_SHOW_ERROR" then
+			Done("refused: " .. event)
+		end
+	else
+		if event == "AUCTION_HOUSE_PURCHASE_COMPLETED" and a == buy.auctionID then
+			if ns.Planner and ns.Planner.AddPending then ns.Planner.AddPending(buy.id, 1) end
+			Done(("bought auction %s (%d)"):format(tostring(a), buy.id))
+		elseif event == "AUCTION_HOUSE_SHOW_ERROR" then
+			Done("refused: " .. tostring(a))
+		end
+	end
+end)
+
+
 
 -- The bundle calculator for a crate: { { id, n, have, buy, unit, worth, buyCost, per } }, the cheapest index, the
 -- Favor. per = (crateCost + the bundle's worth - the coin the hand-in pays) / Favor, one formula with C.Buys (Waylaid
 -- Crates v3): crateCost is the crate's Auction House price while it is still to be bought, else 0; your own reagents
 -- count at their price. unit nil = no Auction House price in our scans (worth, buyCost and per nil: "unknown").
 -- The fourth result: the cheapest bundle by its worth, for a crate whose Favor is unknown (Artisan: no per Favor).
+-- What n units cost bought cheapest first from the last scan's price ladder (the user 2026-12-19: "...").
+-- Returns the copper and whether the ladder held that many; without a ladder: unit x n (the scan's price) and true.
+-- prices.ladder: a stand-in for the harness.
+function C.LadderCost(id, n, unit, prices)
+	if n <= 0 then return 0, true end
+	local ladder = (prices and prices.ladder or (ns.AuctionScan and ns.AuctionScan.Ladder) or function() return nil end)(id)
+	if type(ladder) ~= "table" or #ladder < 2 then return unit and unit * n or nil, true end
+	local got, cost = 0, 0
+	for i = 1, #ladder - 1, 2 do
+		local take = math.min(ladder[i + 1], n - got)
+		got, cost = got + take, cost + ladder[i] * take
+		if got >= n then break end
+	end
+	if got < n then
+		-- fewer listed than needed: the rest at the dearest step seen, and said so
+		local top = ladder[#ladder - 1]
+		return cost + top * (n - got), false
+	end
+	return cost, true
+end
+
 function C.Bundles(crateID, prices, crateCost)
 	local def = Data().crates[crateID]
 	if not def then return {}, nil end
@@ -115,14 +317,21 @@ function C.Bundles(crateID, prices, crateCost)
 	for i, b in ipairs(def[4]) do
 		local id, n = b[1], b[2]
 		local have = math.min(n, (prices and prices.have or Count)(id))
+		-- (on its way: bought and not in the bags yet - the mailbox or the pending purchase; the harness has none)
+		local coming = prices and 0 or C.Coming(id)
 		local unit = (prices and prices.ah or S.AuctionPrice)(id)
-		local row = { id = id, n = n, have = have, buy = n - have, unit = unit }
+		local row = { id = id, n = n, have = have, buy = math.max(0, n - have - coming), coming = coming, unit = unit }
 		if unit then
-			row.worth, row.buyCost = unit * n, unit * (n - have)
+			local enough
+			row.worth, enough = C.LadderCost(id, n, unit, prices)
+			row.buyCost = C.LadderCost(id, row.buy, unit, prices)
+			row.thin = not enough or nil -- (fewer listed than the bundle takes)
 			if favor and favor > 0 then row.per = (row.worth + extra) / favor end
 		end
 		rows[i] = row
-		if row.per and (not best or row.per < rows[best].per) then best = i end
+		-- a bundle the house cannot fill is never the cheapest pick while another can be bought in full
+		local function Better(a, b) if (a.thin or false) ~= (b.thin or false) then return not a.thin end return a.per < b.per end
+		if row.per and (not best or Better(row, rows[best])) then best = i end
 		if row.worth and (not cheap or row.worth < rows[cheap].worth) then cheap = i end
 	end
 	return rows, best, favor, cheap
@@ -300,6 +509,16 @@ function C.Elements(m, folded)
 	return out
 end
 
+-- A list element's item (a crate, a sealed one, an Auction House crate, a Favor buy), or nil.
+function C.ElementItem(e)
+	if not e then return nil end
+	if e.crate then return e.crate.id end
+	if e.sealed then return e.sealed.id end
+	if e.buy then return e.buy.id end
+	if e.shop then return e.shop.id end
+	return nil
+end
+
 -- Names and quality of items the professions data does not hold (the pet, the mount, crates, Favor goods): asked of
 -- the client once; the window redraws once when it answers (RecipesDetail.lua D.Wait).
 local loadAsked = {}
@@ -338,7 +557,7 @@ end
 
 -- The list rows (Waylaid Crates v3; report 20261015-134932: "..."): one short fact under the name, one value at the right, compact money (P.CoinShort).
 --   In your bags: "Ready · 20 Wool Cloth" (a bundle held in full) or "Buy 6 Medium Leather"; the Favor it pays.
---   Auction House: "Pays 15 [Favor] · 1g 4s total" (the user, 2026-10-15: the crate and its cheapest bundle together),
+--   Auction House: "Pays 15 [Favor] · 1g 4s" (the user, 2026-10-15: the crate and its cheapest bundle together),
 --     a level you lack in front; per Favor at the right (the group's header names the column).
 --   Favor buys: a short kind, then the first need you do not meet; patterns: "Head · skill 125".
 function C.InitRow(row, e, m)
@@ -360,7 +579,7 @@ function C.InitRow(row, e, m)
 	elseif e.buy then
 		local b = e.buy
 		icon, quality, name = D.ItemIcon(b.id), b.def[3] and 2 or 1, b.def[1]
-		sub = "Pays " .. C.Favor(b.favor, 11) .. DOT .. P.CoinShort(b.total) .. " total"
+		sub = "Pays " .. C.Favor(b.favor, 11) .. DOT .. P.CoinShort(b.total) -- (0.99.524: "total" was cut behind a level)
 		if b.req and P.Level() < b.req then sub = LRED("Level " .. b.req) .. DOT .. sub end
 		right = C.PerText(b.per)
 	elseif e.unread then
@@ -500,6 +719,24 @@ local function BundleTip(self)
 end
 local function TipLeave(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
 
+-- Shift-click (the chat-link click) on an item: its link the way Blizzard's item buttons do it - into an open chat
+-- line, else the Auction House's search box (ChatEdit_InsertLink), which gets the focus: Enter searches. Our code
+-- never starts the search (StartSearch from addon code taints the AH; Planner.lua's rows do the same). The user
+-- 2026-12-19: "...".
+function C.LinkClick(id)
+	if not (id and IsModifiedClick and IsModifiedClick("CHATLINK")) then return false end
+	local link = select(2, C_Item.GetItemInfo(id))
+	if not link or not ChatEdit_InsertLink then return false end
+	ChatEdit_InsertLink(link)
+	local ahf = _G.AuctionHouseFrame
+	local box = ahf and ahf:IsVisible() and ahf.SearchBar and ahf.SearchBar.SearchBox
+	if box and not (ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()) then box:SetFocus() end
+	return true
+end
+local function BundleClick(self, button)
+	if button == "LeftButton" and self.bundle then C.LinkClick(self.bundle.id) end
+end
+
 local OTHER_ROWS, ROW_H, HAVE_RIGHT, COL_W = 5, 22, 262, 60
 
 -- The crate parts (Waylaid Crates v3, docs/mockups/waylaid-crates-v3.html; report 20261015-135002: "..."): Fill it with (the recommended bundle as a reagent slot, "cheapest per
@@ -527,6 +764,7 @@ local function Parts(d)
 	rec:EnableMouse(true)
 	rec:SetScript("OnEnter", Guard(BundleTip))
 	rec:SetScript("OnLeave", TipLeave)
+	rec:SetScript("OnMouseUp", Guard(BundleClick))
 	g.rec = rec
 	g.use = D.Button(g, "Fill crate", 120)
 	-- The tooltip is the button's own script; AttachUse hooks the layer onto it (the layer replays it while over it).
@@ -540,6 +778,18 @@ local function Parts(d)
 	C.AttachUse(g.use)
 	g.hint = D.Font(g, "GameFontDisableSmall", 130, 0, D.INNER - 130)
 	g.hint.cutWithTip = true
+	-- Buy (the Auction House open): what this click buys and its price - the cap (see the head)
+	g.buyBtn = D.Button(g, "Buy", 200)
+	g.buyBtn:SetScript("OnClick", Guard(function(self) C.BuyPress(self.next) end))
+	g.buyBtn:SetScript("OnEnter", Guard(function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(self:GetText() or "Buy", 1, 1, 1)
+		GameTooltip:AddLine(self.next and "One click buys this at most at this price. If the price went up, nothing is bought."
+			or (self.why or ""), nil, nil, nil, true)
+		if self.next then GameTooltip:AddLine("Shift-click a bundle to search it yourself.", 0.7, 0.7, 0.7, true) end
+		GameTooltip:Show()
+	end))
+	g.buyBtn:SetScript("OnLeave", TipLeave)
 	parts.fill = g
 	-- Other bundles: icon 18, "40 Silk Cloth", You have (right edge 262), per Favor (right edge 345).
 	local o = CreateFrame("Frame", nil, d.extra)
@@ -569,6 +819,7 @@ local function Parts(d)
 		r:EnableMouse(true)
 		r:SetScript("OnEnter", Guard(function(self) self.hover:Show() BundleTip(self) end))
 		r:SetScript("OnLeave", function(self) self.hover:Hide() TipLeave(self) end)
+		r:SetScript("OnMouseUp", Guard(BundleClick))
 		o.rows[i] = r
 	end
 	parts.others = o
@@ -652,7 +903,8 @@ local function PaintFill(d, y, crateID, crateCost)
 		rec.icon:Set({ icon = D.ItemIcon(b.id), quality = ItemQuality(b.id), dim = b.have == 0, count = b.have .. "/" .. b.n,
 			countColor = b.have < b.n and LIGHT_RED or nil })
 		rec.name:SetText(("%d %s"):format(b.n, ItemName(b.id)))
-		rec.sub:SetText(b.buy > 0 and (("Buy %d for "):format(b.buy) .. (b.buyCost and WHITE(P.CoinShort(b.buyCost)) or "unknown")) or GREEN("In your bags"))
+		rec.sub:SetText(b.buy > 0 and (("Buy %d for "):format(b.buy) .. (b.buyCost and WHITE(P.CoinShort(b.buyCost)) or "unknown")
+			.. (b.thin and LRED(" - fewer listed") or "")) or GREEN("In your bags"))
 		rec.per:SetText(b.per and C.PerText(b.per) or GREY("unknown"))
 		rec:Show()
 		by = 20 + 34 + 8
@@ -688,9 +940,35 @@ local function PaintFill(d, y, crateID, crateCost)
 		g.hint:SetWidth(D.INNER) -- no button beside it: the whole width
 	end
 	g.hint:SetText(hint)
-	g:SetHeight(by + 22)
+	-- Buy, under the row, while the Auction House is open
+	local buyH = 0
+	if AHOpen() then
+		local next, why = C.NextBuy(crateID, (not held) and crateCost or nil)
+		local btn = g.buyBtn
+		btn:ClearAllPoints()
+		btn:SetPoint("TOPLEFT", 0, -(by + 26))
+		btn.next, btn.why = nil, nil
+		if buy then
+			btn:SetText("Buying...")
+			btn:SetEnabled(false)
+		elseif next then
+			local wait = next.kind == "bid" and not (found[next.id] and GetTime() - found[next.id].at < FOUND_FRESH)
+			btn.next = next
+			btn:SetText(wait and ("Find %s"):format(ItemName(next.id)) or ("Buy %d %s %s"):format(next.units, ItemName(next.id), P.CoinShort(next.cap)))
+			btn:SetEnabled(not InCombatLockdown())
+		else
+			btn:SetText(why == "no price" and "Buy: no price" or "Nothing to buy")
+			btn.why = why == "no price" and "Scan the Auction House to price it." or "You have all of it."
+			btn:SetEnabled(false)
+		end
+		btn:Show()
+		buyH = 26
+	else
+		g.buyBtn:Hide()
+	end
+	g:SetHeight(by + 22 + buyH)
 	g:Show()
-	local bottom = y + by + 22
+	local bottom = y + by + 22 + buyH
 	-- Other bundles (every bundle when none is priced).
 	local list = {}
 	for i, r in ipairs(rows) do if i ~= best then list[#list + 1] = r end end
@@ -801,7 +1079,8 @@ function C.PaintDetail(d, e, m, ctx)
 		local held = Count(b.id)
 		local lack = b.req and P.Level() < b.req and LRED(DOT .. "level " .. b.req) or ""
 		D.PaintHead(d, { icon = D.ItemIcon(b.id), quality = b.def[3] and 2 or 1, name = ItemName(b.id), itemID = b.id, count = held > 1 and held or nil,
-			lines = { PaysText(b.def), P.CoinShort(b.crate) .. " on the Auction House" .. GREY(DOT .. (held > 0 and (held .. " in your bags") or "none in your bags")) .. lack }, sig = "a" .. b.id })
+			lines = { PaysText(b.def), P.CoinShort(b.crate) .. " on the Auction House",
+				GREY(held > 0 and (held .. " in your bags") or "None in your bags") .. lack }, sig = "a" .. b.id })
 		local y = PaintFill(d, D.REAGENTS_Y, b.id, held > 0 and 0 or b.crate)
 		PaintHandIn(d, math.max(y + 8, 270), m, ctx)
 	elseif e.unread then

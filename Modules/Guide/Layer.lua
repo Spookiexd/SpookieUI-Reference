@@ -281,6 +281,26 @@ function L.ZoneOf()
 	-- A continent or the world is no zone (report 20261207-220952: right after a loading screen the game named Eastern
 	-- Kingdoms, 1415; Swap then searched z-"..." in Badlands and found nobody, for good): not read yet.
 	local kind = info and Plain(info.mapType, "number")
+	-- A continent as the best map (report 20261218-022738: in the cave outside Wailing Caverns the game named Kalimdor,
+	-- 1414, and Swap stayed grey): the zone under the player's spot on that continent, if the game places one there.
+	if kind and kind < ZONE_TYPE and C_Map.GetMapInfoAtPosition then
+		local pos = C_Map.GetPlayerMapPosition(id, "player")
+		local x, y
+		if pos then
+			x, y = pos.x, pos.y
+			if pos.GetXY then x, y = pos:GetXY() end
+			x, y = Plain(x, "number"), Plain(y, "number")
+		end
+		local at = x and y and C_Map.GetMapInfoAtPosition(id, x, y)
+		local zone = at and Plain(at.mapID, "number")
+		for _ = 1, 6 do
+			local zi = zone and C_Map.GetMapInfo(zone)
+			local zk = zi and Plain(zi.mapType, "number")
+			if not zk or zk < ZONE_TYPE then break end
+			if zk == ZONE_TYPE then return zone, Plain(zi.name, "string") end
+			zone = Plain(zi.parentMapID, "number")
+		end
+	end
 	if kind and kind < ZONE_TYPE then return nil end
 	return id, info and Plain(info.name, "string") or nil
 end
@@ -721,7 +741,17 @@ function L.Swap()
 	if why then S.lastResult = { key = why, at = Now() } Changed() return false, why end
 	if S.ask then return false, "busy" end
 	local now = Now()
-	if now - S.lastAskAt < LIM.ASK_GAP then return false, "wait" end
+	-- 0.99.624 (report 20261224-050041: "..." - the layer trace: an
+	-- ask at 05:00:27 ended "empty", then every press inside the ten seconds between two asks was dropped without a
+	-- word): a press inside the gap is answered - the bar counts the seconds left (L.WaitLeft, LayerPanel.lua). The
+	-- search itself needs a press of its own (C_FriendList.SendWho is HasRestrictions: never from a timer), so the
+	-- press after the gap starts it.
+	if now - S.lastAskAt < LIM.ASK_GAP then
+		S.waitShown = S.lastAskAt + LIM.ASK_GAP
+		Changed()
+		return false, "wait"
+	end
+	S.waitShown = nil
 	if not S.current then L.Scan() end
 	-- (private numbers: no layer to read first - the ask names the one number we hold, if any)
 	if not S.current and not L.Private() then S.lastResult = { key = "unread", at = now } Changed() return false, "unread" end
@@ -1070,6 +1100,15 @@ function L.Stop()
 	-- (a search still out keeps the lists muted until WHO_LATE: its answer may still come)
 	if S.ask and S.ask.phase ~= "joined" and S.ask.phase ~= "moved" then End("stopped") end
 end
+-- The seconds left of the gap between two asks, once a Swap was pressed inside it (L.Swap); nil when there is none to
+-- show (no such press, the gap over, an ask running).
+function L.WaitLeft()
+	local to = S.waitShown
+	if not to or S.ask then return nil end
+	local left = to - Now()
+	if left <= 0 then S.waitShown = nil return nil end
+	return left
+end
 
 -- A reply to our ask: heard (its layer, zone, whether it can invite), or same (a host on our own layer).
 local function Reply(text, sender, short)
@@ -1265,6 +1304,7 @@ function Moved(id)
 	S.lastResult = { key = "moved", layer = P.Key(id), at = Now() }
 	Changed()
 	if Settings().autoLeave ~= false then
+		ask.leaveAt = Now() + LIM.LEAVE_AFTER -- (the window counts it down: L.LeaveIn)
 		C_Timer.After(LIM.LEAVE_AFTER, Guard(function()
 			if S.ask == ask and ask.phase == "moved" and IsInGroup() then pcall(C_PartyInfo.LeaveParty) end
 		end))
@@ -1805,6 +1845,7 @@ function Halt()
 	StopTicker()
 	if S.whoInFlight then Unhush() end
 	S.ask = nil
+	S.waitShown = nil
 	S.running = false
 	if ns.PlateBus then ns.PlateBus.Update() end
 	if ns.LayerFriends then ns.LayerFriends.Stop() end
@@ -1853,6 +1894,20 @@ function L.Result() return S.lastResult end
 -- How many players the running ask whispered (0 without one).
 function L.Sent() return S.ask and S.ask.sent or 0 end
 -- An ask is out (searching, whispering or waiting for an invite): the panel's Swap is Stop then; and the ask's phase.
+-- The seconds until the host's group is left by itself after a move (Leave after a swap), or nil.
+function L.LeaveIn()
+	local ask = S.ask
+	if not (ask and ask.phase == "moved" and ask.leaveAt and IsInGroup()) then return nil end
+	return math.max(0, ask.leaveAt - Now())
+end
+
+-- The running ask's counts for the window: players asked, hosts that answered (nil without an ask).
+function L.AskCounts()
+	local ask = S.ask
+	if not ask then return nil end
+	return ask.sent or 0, ask.nHosts or 0
+end
+
 function L.Asking()
 	local ask = S.ask
 	return ask ~= nil and (ask.phase == "who" or ask.phase == "asking" or ask.phase == "waiting"), ask and ask.phase or nil

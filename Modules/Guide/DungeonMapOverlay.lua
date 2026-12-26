@@ -2248,6 +2248,9 @@ end
 -- The dungeon whose map can show now, or nil: a dungeon we have a picture of (Terrain or Drawn).
 local function Wanted()
 	if unsafe or not built or not On("mapOverlay") then return nil end
+	-- (2026-12-17: M opens the dungeon map window here, Modules/DungeonMap: the world map shows the world, no second
+	-- dungeon map laid over it)
+	if ns.DungeonMap and ns.DungeonMap.HoldsKey and ns.DungeonMap.HoldsKey() then return nil end
 	local map = rawget(_G, "WorldMapFrame")
 	if not (map and map:IsShown()) then return nil end
 	local key = Here()
@@ -2464,6 +2467,8 @@ function ToEntrance()
 	local ok, moved = pcall(bridge.ShowEntrance, c, north, west)
 	return ok and moved == true
 end
+-- (the dungeon map window's world map button: the world map the player just opened glides to the way in, 2026-12-17)
+Overlay.ToEntrance = function() return ToEntrance() end
 
 -- The map's open settles for this long: a map change in it is part of the open, not the player browsing away (report
 -- 20261121-022040, Stratholme: the map shown at 02:20:13 and in the same second SpookieUI Map set another map under

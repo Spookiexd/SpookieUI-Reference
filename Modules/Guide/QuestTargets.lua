@@ -524,6 +524,27 @@ function QT.IsInstanceName(name)
 	return instanceNames[name] == true
 end
 
+-- Whether a quest can be worked on where you are (0.99.524, report 20261214-211319: "..."): outside always; inside an instance the ones the log files under it and the ones our
+-- data gives that dungeon (by its map).
+function QT.BelongsHere(questID)
+	if Plain(Call(IsInInstance), "boolean") ~= true or not GetInstanceInfo then return true end
+	local name, map = Plain((GetInstanceInfo()), "string"), Plain(select(8, GetInstanceInfo()), "number")
+	for _, q in ipairs(log) do
+		if q.id == questID and name and q.header == name then return true end
+	end
+	for _, d in ipairs(ns.Data and ns.Data.Dungeons or {}) do
+		if map and d.map == map then
+			for _, id in ipairs(d.quests or {}) do if id == questID then return true end end
+		end
+	end
+	for _, d in ipairs(ns.Data and ns.Data.ForeverDungeons or {}) do -- (Forever's own: their quests are records)
+		if name and d.name == name then
+			for _, q in ipairs(d.quests or {}) do if type(q) == "table" and q.id == questID then return true end end
+		end
+	end
+	return false
+end
+
 local lastWhy -- the last Collect's reasons (QT.Trace)
 local NEAR_HAND_IN = 150 -- yards: a complete quest's hand-in point (its quest point) this close comes right after what is in sight
 

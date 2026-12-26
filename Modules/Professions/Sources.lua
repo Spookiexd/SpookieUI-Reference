@@ -255,7 +255,21 @@ function S.FavorText(favor) return ("%d Merchant's Favor"):format(favor or 0) en
 -- first NPC's side (yours, then neutral) and distance. The other side's trainers, vendors and quest givers (D7) are
 -- left out; only when no source of yours or a neutral one has an NPC at all (an Alliance-only pattern: the Auction House
 -- alone) do they follow, last, as other = true options: dimmed, "(Alliance)", never guided to (2026-10-09).
+-- A creature of a raid that is not open yet (Data/RaidLoot.lua: open), by the place our data gives it: nobody can get
+-- its drop (0.99.525, report 20261215-000010: "...").
+local closedRaid
+local function InClosedRaid(npc)
+	if not closedRaid then
+		closedRaid = {}
+		for _, raid in pairs(ns.Data and ns.Data.RaidLoot or {}) do
+			if type(raid) == "table" and raid.name and not raid.open then closedRaid[raid.name] = true end
+		end
+	end
+	return npc.zone ~= nil and closedRaid[npc.zone] == true
+end
+
 function S.BuildOptions(recipe, db, side, from)
+	local closed = false -- a drop left out: its raid is not open
 	local out, others = {}, {}
 	local ownSeller = false
 	local otherSide = side == "A" and "H" or "A"
@@ -290,7 +304,9 @@ function S.BuildOptions(recipe, db, side, from)
 			end
 		elseif source.kind == "drop" then
 			local npc = P.Npc(source.npc)
-			if npc then
+			if npc and InClosedRaid(npc) then
+				closed = true
+			elseif npc then
 				npc.distance = Straight(npc, from)
 				out[#out + 1] = { kind = "drop", npcs = { npc }, npc = npc, chance = source.chance }
 			end
@@ -315,6 +331,8 @@ function S.BuildOptions(recipe, db, side, from)
 			holder.price, holder.limited, holder.favor = holder.npc.price, holder.npc.limited, holder.npc.favor
 		end
 	end
+	-- Only from a raid that is not open: there is no pattern to sell either.
+	if closed and #out == 0 and #others == 0 then return { closed = true } end
 	-- No seller of your side but a pattern exists: the Auction House.
 	if not ownSeller and recipe.recipeItem then
 		local price, at = S.AuctionPrice(recipe.recipeItem)
@@ -530,6 +548,33 @@ end
 -- known, gear } } } } for a line; groups.hidden = gear left out by "For my class".
 -- opts: skill, cap (your profession's; 0 / 0 when you do not have it), mine (you have it), search, learned (spell ->
 -- true; default P.IsLearned), side, from, gearFilter ("mine": gear you cannot wear left out), sort ("profit"), db.
+-- What a search finds a recipe by (0.99.525, report 20261215-000258: "..."): any part of its name, or the start of a word of what it makes - the item's kind
+-- ("Arrow", "Potion", "Leather") and its slot ("Head", "Ammo"), in the client's own words. Every word typed must fit.
+local kindWords = {} -- item ID -> " head leather"
+local function KindWords(itemID)
+	if not itemID or itemID == 0 then return "" end
+	local words = kindWords[itemID]
+	if words then return words end
+	local id, _, subType, equipLoc, _, classID = Call(C_Item and C_Item.GetItemInfoInstant, itemID)
+	if not Plain(id, "number") then return "" end
+	equipLoc = Plain(equipLoc, "string")
+	local slot = equipLoc and equipLoc ~= "" and Plain(_G[equipLoc], "string") or ""
+	words = (" " .. (Plain(subType, "string") or "") .. " " .. slot):lower()
+	if Plain(classID, "number") == 6 or equipLoc == "INVTYPE_AMMO" then words = words .. " ammo ammunition" end
+	kindWords[itemID] = words
+	return words
+end
+function S.Matches(recipe, name, search)
+	name = name:lower()
+	if name:find(search, 1, true) then return true end
+	local any = false
+	for word in search:gmatch("%S+") do
+		any = true
+		if not (name:find(word, 1, true) or (#word >= 3 and KindWords(recipe.item):find(" " .. word, 1, true))) then return false end
+	end
+	return any
+end
+
 function S.Groups(line, opts)
 	opts = opts or {}
 	local skill, cap = opts.skill or 0, opts.cap or 0
@@ -562,7 +607,7 @@ function S.Groups(line, opts)
 	local hidden = 0
 	for _, recipe in ipairs(P.Recipes(line)) do
 		local name = S.Name(recipe)
-		if not search or name:lower():find(search, 1, true) then
+		if not search or S.Matches(recipe, name, search) then
 			local learned
 			if opts.learned then learned = opts.learned[recipe.spell] == true else learned = P.IsLearned(recipe) end
 			local need = S.Required(recipe)
@@ -574,7 +619,9 @@ function S.Groups(line, opts)
 				local all = S.Options(recipe, { all = true, side = side, from = from, cacheKey = keyAll })
 				local own = false
 				for _, o in ipairs(all) do if not o.other then own = true break end end
-				if #all == 0 then
+				if all.closed then
+					group = nil -- not in the game yet: not listed
+				elseif #all == 0 then
 					group = byKey.unknown -- nothing known anywhere: never "the other side's"
 				elseif not own then
 					group, row.options, row.option = byKey.na, all, all[1]

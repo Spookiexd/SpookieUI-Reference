@@ -11,6 +11,8 @@
 -- 0.99.476 (the refinement brief, point 2): the marks, an average line (the mean close of the last AVERAGE candles,
 -- drawn as a thin step on each candle) and a zoom that keeps the candle under the pointer where it is.
 --   chart.onHover(candle or nil)         the candle under the pointer (the page's read-out)
+--   chart.cardTop                        how far under the chart's top the card of your own purchases and sales may
+--                                        stand (the page's lines over the chart; "The card" below)
 -- The mouse wheel zooms (the candle's width, BAR_WIDTHS), a drag moves through time; the newest candle is at the
 -- right edge until dragged away. Candles stand side by side whatever the time between them (a stretch not watched
 -- takes no room), as a trading chart skips the hours a market is closed.
@@ -31,7 +33,7 @@ local GRID_LINES, TIME_LABELS, TIME_GAP = 5, 8, 84
 local UP, DOWN = { 0.15, 0.65, 0.60 }, { 0.94, 0.33, 0.31 }
 local WEB_ALPHA = 0.55
 local AVERAGE, AVG_COLOR = 20, { 1, 0.82, 0.25 }
-local MARKS, BUY_COLOR, SELL_COLOR = 60, { 0.35, 0.7, 1 }, { 1, 0.82, 0 }
+local BUY_COLOR, SELL_COLOR = { 0.35, 0.7, 1 }, { 1, 0.82, 0 }
 -- (the back, edge and grid colours: the Trader's theme since 0.99.487, TraderSkin.lua)
 C.BAR_WIDTHS, C.SCALE_W, C.AXIS_H, C.VOL_H = BAR_WIDTHS, SCALE_W, AXIS_H, VOL_H
 
@@ -87,6 +89,8 @@ end
 -- Which candle each mark falls on: { [candle index] = { buy = { n, p, list }, sell = { n, p, list } } } (p: the mean
 -- price of one; list: each price by itself, { { p, n } }, cheapest first). A mark in a stretch no candle covers is
 -- left out.
+-- (0.99.625: a price of the list is a whole copper - several bought in one go for a sum that does not divide give
+-- a price of one with a part of a copper, and two such would stand as two rows with the same written price)
 function C.MarkCandles(candles, seconds, marks)
 	local out = {}
 	local i = 1
@@ -98,14 +102,15 @@ function C.MarkCandles(candles, seconds, marks)
 			local side = out[i][mark.kind] or { n = 0, sum = 0, list = {} }
 			side.n, side.sum = side.n + mark.n, side.sum + mark.p * mark.n
 			side.p = side.sum / side.n
+			local price = math.floor(mark.p + 0.5)
 			local same
 			for _, e in ipairs(side.list) do
-				if e.p == mark.p then same = e break end
+				if e.p == price then same = e break end
 			end
 			if same then
 				same.n = same.n + mark.n
 			else
-				side.list[#side.list + 1] = { p = mark.p, n = mark.n }
+				side.list[#side.list + 1] = { p = price, n = mark.n }
 				table.sort(side.list, function(a, b) return a.p < b.p end)
 			end
 			out[i][mark.kind] = side
@@ -238,14 +243,21 @@ local function Draw(chart)
 				local color = kind == "buy" and BUY_COLOR or SELL_COLOR
 				for _, e in ipairs(side.list) do
 					used = used + 1
+					-- (0.99.625: made as they are needed. There were 60, from when a candle had one mark; with a
+					-- mark a price the candles to the left took them all and the newest stood without - one day
+					-- of his holds up to 59 prices.)
 					local mark = chart.markPool[used]
-					if mark then
-						mark:SetColorTexture(color[1], color[2], color[3], 1)
-						mark:ClearAllPoints()
-						mark:SetPoint("CENTER", chart.plot, "TOPLEFT", x, -math.max(4, math.min(plotH - 4, Y(e.p))))
-						mark:Show()
-						side.shown = true
+					if not mark then
+						mark = chart.plot:CreateTexture(nil, "OVERLAY", nil, 1)
+						mark:SetSize(6, 6)
+						mark:SetRotation(math.rad(45))
+						chart.markPool[used] = mark
 					end
+					mark:SetColorTexture(color[1], color[2], color[3], 1)
+					mark:ClearAllPoints()
+					mark:SetPoint("CENTER", chart.plot, "TOPLEFT", x, -math.max(4, math.min(plotH - 4, Y(e.p))))
+					mark:Show()
+					side.shown = true
 				end
 			end
 		end
@@ -322,6 +334,186 @@ local function SetYours(chart, copper)
 	if chart.Y then Draw(chart) end
 end
 
+--------------------------------------------------------------------------------
+-- The card: your own purchases and sales in the candle under the pointer
+--------------------------------------------------------------------------------
+-- 0.99.625 (the user, 2026-12-26, on 0.99.624's "...": "no, I want to see exactly how many
+-- for what price ... preferably not on one long line ... they can grow sideways as a list"). One row a price, how
+-- many beside it, the cheapest first; past CARD.rows rows a block goes on in more columns to the right, its rows
+-- shared out evenly between them. Bought and Sold are blocks of their own. No sum, no average, nothing left out.
+-- Sized on his saved data of 2026-12-25 (817 purchases, 572 sales): one candle holds up to 31 prices in the 1h
+-- frame, 59 in 1D, 68 in 1W; and in 46 to 90 candles a frame two prices read the same without their copper (he
+-- undercuts by a copper) - so every price is written whole.
+-- A price stands as gold, silver and copper in columns of their own, each number at its coin, so the prices of a
+-- block read straight down (the game's own money text leaves a unit of 0 out and "40g 26s 6c" stood a digit off
+-- "40g 13s 72c": seen in the simulator, 2026-12-26). A block shows the units its prices need - whole gold alone
+-- when every price is - and a 0 where a price has none of a unit the block shows.
+-- Its place: beside the candle, right of it, left where the plot has no room there (right of the newest candles
+-- it would lie over the cross's own price on the scale); its top level with the candle's, and inside the chart
+-- where it fits - a card taller than the chart reaches out under it. It takes no mouse (the wheel and the drag
+-- are the chart's).
+local CARD = { pad = 8, row = 15, head = 19, colGap = 20, blockGap = 25, countGap = 7, coinGap = 3, off = 10, rows = 20, top = 4 }
+local CARD_KINDS = { { "buy", "Bought", BUY_COLOR }, { "sell", "Sold", SELL_COLOR } }
+local CARD_COINS = { "Interface\\MoneyFrame\\UI-GoldIcon", "Interface\\MoneyFrame\\UI-SilverIcon", "Interface\\MoneyFrame\\UI-CopperIcon" }
+local CARD_CELLS = { "n", "g", "s", "c" } -- a row's texts: how many, then the price's three units
+
+-- A number at its coin, as the game's money text draws one (unit 1 gold, 2 silver, 3 copper).
+local function Coin(amount, unit) return ("%s|T%s:0:0:2:0|t"):format(amount, CARD_COINS[unit]) end
+
+-- A price as the card's three cells: the text of each unit (false: the block does not show it; "": this price has
+-- none and nothing dearer). units = { gold, silver, copper } shown by the block.
+local function PriceCells(copper, units)
+	local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+	return units[1] and (g > 0 and Coin(BreakUpLargeNumbers and BreakUpLargeNumbers(g) or g, 1) or ""),
+		units[2] and ((g > 0 or s > 0) and Coin(s, 2) or ""),
+		units[3] and Coin(c, 3)
+end
+C.PriceCells = PriceCells
+
+-- The units a list of prices needs: gold when any has gold, copper when any has copper (or nothing else is there),
+-- silver when any has silver or it stands between a gold and a copper shown.
+local function PriceUnits(list)
+	local gold, silver, copper = false, false, false
+	for _, e in ipairs(list) do
+		if e.p >= 10000 then gold = true end
+		if math.floor(e.p / 100) % 100 > 0 then silver = true end
+		if e.p % 100 > 0 then copper = true end
+	end
+	copper = copper or not (gold or silver)
+	return { gold, silver or (gold and copper), copper }
+end
+
+local function NewCard(chart)
+	local Skin = ns.TraderSkin
+	local card = CreateFrame("Frame", nil, chart)
+	card:SetFrameStrata("TOOLTIP")
+	card:EnableMouse(false)
+	card:SetClampedToScreen(true)
+	Skin.Fill(card, "input")
+	Skin.Edge(card, "frameEdge")
+	if ns.DarkPanel and ns.DarkPanel.Shadow then ns.DarkPanel.Shadow(card, 0.55) end
+	card.split = card:CreateTexture(nil, "ARTWORK")
+	card.split:SetWidth(1)
+	Skin.OnApply(function(t) card.split:SetColorTexture(Skin.RGBA(t.edge)) end)
+	card.blocks = {}
+	for _, def in ipairs(CARD_KINDS) do
+		local block = { rows = {} }
+		block.mark = Solid(card, "ARTWORK", def[3], 1)
+		block.mark:SetSize(6, 6)
+		block.mark:SetRotation(math.rad(45))
+		block.head = card:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+		block.head:SetText(def[2])
+		block.head:SetTextColor(def[3][1], def[3][2], def[3][3])
+		card.blocks[def[1]] = block
+	end
+	card:Hide()
+	return card
+end
+
+-- Writes a candle's purchases and sales (C.MarkCandles' entry of it) into the card and sizes it; false: none.
+-- card.cols[kind] and card.shown[kind] say how it was laid (the tests read them).
+local function LayCard(chart, on)
+	local card, Skin = chart.card, ns.TraderSkin
+	-- (a column holds CARD.rows rows whatever the chart's height: in the smallest window, its chart 289 x 301, rows
+	-- to fit the chart made 59 prices five columns and a card 936 wide - seen in the simulator. There the card
+	-- reaches under the chart instead.)
+	local most = CARD.rows
+	local x, tall, blocks, splitX = CARD.pad, 0, 0, nil
+	card.cols, card.shown = {}, {}
+	for _, def in ipairs(CARD_KINDS) do
+		local block = card.blocks[def[1]]
+		local list = on and on[def[1]] and on[def[1]].list or {}
+		local count = #list
+		block.mark:SetShown(count > 0)
+		block.head:SetShown(count > 0)
+		if count > 0 then
+			blocks = blocks + 1
+			if blocks == 2 then
+				splitX = x + math.floor(CARD.blockGap / 2)
+				x = x + CARD.blockGap
+			end
+			local cols = math.ceil(count / most)
+			local per = math.ceil(count / cols)
+			-- the texts, and how wide each of the four cells is at its widest
+			local units = PriceUnits(list)
+			local wide = { n = 0, g = 0, s = 0, c = 0 }
+			for i, e in ipairs(list) do
+				local row = block.rows[i]
+				if not row then
+					row = {}
+					for _, key in ipairs(CARD_CELLS) do
+						row[key] = Skin.Text(card, "GameFontHighlightSmall", "text")
+						row[key]:SetJustifyH("RIGHT")
+					end
+					block.rows[i] = row
+				end
+				local g, s, c = PriceCells(e.p, units)
+				row.n:SetText(e.n .. " x")
+				row.g:SetText(g or "")
+				row.s:SetText(s or "")
+				row.c:SetText(c or "")
+				for _, key in ipairs(CARD_CELLS) do wide[key] = math.max(wide[key], math.ceil(row[key]:GetStringWidth() or 0)) end
+			end
+			-- each cell's right edge from the column's left: the count, then the units shown
+			local edge, at = { n = wide.n }, wide.n + CARD.countGap - CARD.coinGap
+			for index, key in ipairs({ "g", "s", "c" }) do
+				if units[index] then
+					at = at + CARD.coinGap + wide[key]
+					edge[key] = at
+				end
+			end
+			local colW = at
+			block.mark:ClearAllPoints()
+			block.mark:SetPoint("CENTER", card, "TOPLEFT", x + 4, -(CARD.pad + 6))
+			block.head:ClearAllPoints()
+			block.head:SetPoint("TOPLEFT", card, "TOPLEFT", x + 13, -CARD.pad)
+			for i = 1, count do
+				local row = block.rows[i]
+				local left = x + math.floor((i - 1) / per) * (colW + CARD.colGap)
+				local top = -(CARD.pad + CARD.head + ((i - 1) % per) * CARD.row)
+				for _, key in ipairs(CARD_CELLS) do
+					row[key]:ClearAllPoints()
+					if edge[key] then row[key]:SetPoint("TOPRIGHT", card, "TOPLEFT", left + edge[key], top) end
+					row[key]:SetShown(edge[key] ~= nil)
+				end
+			end
+			x = x + math.max(cols * colW + (cols - 1) * CARD.colGap, 13 + math.ceil(block.head:GetStringWidth() or 0))
+			tall = math.max(tall, CARD.head + per * CARD.row)
+			card.cols[def[1]], card.shown[def[1]] = cols, count
+		end
+		for i = count + 1, #block.rows do
+			for _, key in ipairs(CARD_CELLS) do block.rows[i][key]:Hide() end
+		end
+	end
+	card.split:SetShown(splitX ~= nil)
+	if splitX then
+		card.split:ClearAllPoints()
+		card.split:SetPoint("TOPLEFT", card, "TOPLEFT", splitX, -CARD.pad)
+		card.split:SetHeight(tall)
+	end
+	card:SetSize(x + CARD.pad, tall + 2 * CARD.pad)
+	return blocks > 0
+end
+C.LayCard = LayCard
+
+-- The card's place beside a candle (centre: the candle's middle in the plot).
+local function PlaceCard(chart, candle, centre)
+	local card = chart.card
+	local w, h = card:GetWidth(), card:GetHeight()
+	local half = chart.bar / 2 + CARD.off
+	local x = centre + half
+	if x + w > chart.plotW then
+		local left = centre - half - w
+		-- (neither side holds it: the side with more room, and it reaches out of the plot there)
+		if left >= 0 or centre > chart.plotW - centre then x = left end
+	end
+	local top, foot = chart.cardTop or CARD.top, chart.height - AXIS_H
+	local y = math.max(top, math.min(chart.Y(candle.h), foot - h))
+	card:ClearAllPoints()
+	card:SetPoint("TOPLEFT", chart, "TOPLEFT", math.floor(x + 0.5), -math.floor(y + 0.5))
+	card.side = x < centre and "left" or "right"
+end
+
 -- The candle under a place x of the plot (nil: none there).
 local function CandleAt(chart, x)
 	local shown = #chart.candles > 0 and chart.last - chart.first + 1 or 0
@@ -355,6 +547,8 @@ local function Cross(chart)
 		if chart.crossShown then
 			chart.crossShown, chart.hovered = false, nil
 			chart.crossV:Hide() chart.crossH:Hide() chart.priceTag:Hide() chart.timeTag:Hide()
+			chart.card:Hide()
+			chart.cardOn = nil
 			if chart.onHover then chart.onHover(nil) end
 		end
 		return
@@ -384,10 +578,19 @@ local function Cross(chart)
 	else
 		chart.timeTag:Hide()
 	end
+	-- your own purchases and sales in it: the card beside it. Laid again only for another candle or new marks (a
+	-- watch answer draws the chart again under a resting pointer: the card stays up meanwhile), placed at every
+	-- move (a zoom moves the candle under the pointer's own place).
+	local index = candle and (chart.last - math.floor((chart.plotW - x) / chart.bar)) or nil
+	local on = index and chart.onCandle[index] or nil
+	if on ~= chart.cardOn then
+		chart.cardOn = on
+		chart.card:SetShown(on ~= nil and LayCard(chart, on))
+	end
+	if on and chart.card:IsShown() then PlaceCard(chart, candle, centre) end
 	if candle ~= chart.hovered then
 		chart.hovered = candle
-		local index = candle and (chart.last - math.floor((chart.plotW - x) / chart.bar)) or nil
-		if chart.onHover then chart.onHover(candle, index and chart.onCandle[index] or nil) end
+		if chart.onHover then chart.onHover(candle, on) end
 	end
 end
 
@@ -458,14 +661,7 @@ function C.New(parent, width, height)
 		avg:SetColorTexture(AVG_COLOR[1], AVG_COLOR[2], AVG_COLOR[3], 0.85)
 		avg:Hide()
 	end
-	chart.average, chart.onCandle, chart.marks, chart.markPool = {}, {}, {}, {}
-	for i = 1, MARKS do
-		local mark = chart.plot:CreateTexture(nil, "OVERLAY", nil, 1)
-		mark:SetSize(6, 6)
-		mark:SetRotation(math.rad(45))
-		mark:Hide()
-		chart.markPool[i] = mark
-	end
+	chart.average, chart.onCandle, chart.marks, chart.markPool = {}, {}, {}, {} -- (the marks' diamonds: made in Draw)
 	chart.lastLine = chart.plot:CreateTexture(nil, "ARTWORK", nil, 3)
 	chart.lastTag = Tag(chart, UP, SCALE_W - 2)
 	chart.yourDashes = {}
@@ -486,6 +682,7 @@ function C.New(parent, width, height)
 	chart.priceTag:SetFrameLevel(chart:GetFrameLevel() + 5)
 	chart.timeTag = Tag(chart, { 0.24, 0.26, 0.33 }, 76)
 	chart.timeTag:SetHeight(AXIS_H - 1)
+	chart.card = NewCard(chart)
 	chart.empty = chart:CreateFontString(nil, "ARTWORK", "GameFontDisable")
 	chart.empty:SetPoint("CENTER", chart.plotArea, "CENTER")
 	chart.empty:SetWidth(chart.plotW - 40)

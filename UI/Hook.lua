@@ -596,12 +596,23 @@ function Hook.Show(owner, def)
 	-- def.level: over frames of the owner that sit higher (a secure overlay); a function: asked again a moment after the
 	-- plate shows, for an owner that builds its rows after the first opening (For me's Upgrades, report 2026-11-25 23:31:
 	-- the rows painted through the plate and took its button's clicks)
+	-- (and over the owner's highest part, whatever page it shows: the self-test of 2026-12-18 found the Nameplates
+	-- page's preview layer at +60 over the plate's +40, taking the plate's close clicks)
+	local function Highest(frame, depth)
+		local top = frame:GetFrameLevel()
+		if depth > 6 then return top end
+		for _, child in ipairs({ frame:GetChildren() }) do
+			if child ~= plate and child ~= plate.blocker and child:IsShown() then top = math.max(top, Highest(child, depth + 1)) end
+		end
+		return top
+	end
 	local function Lift()
 		local lv = def.level
 		if type(lv) == "function" then local ok, v = pcall(lv) lv = ok and tonumber(v) or nil end
 		lv = lv or 40
-		plate:SetFrameLevel(owner:GetFrameLevel() + lv)
-		plate.blocker:SetFrameLevel(owner:GetFrameLevel() + lv - 1)
+		local level = math.max(owner:GetFrameLevel() + lv, Highest(owner, 1) + 2)
+		plate:SetFrameLevel(level)
+		plate.blocker:SetFrameLevel(level - 1)
 	end
 	Lift()
 	if type(def.level) == "function" and C_Timer then
@@ -752,6 +763,21 @@ local tips = setmetatable({}, { __mode = "k" }) -- owner -> its tip box (the pla
 
 -- skin "own": the tip in the own-window skin (panel fill, lineHi edge, Expressway, the default button, the arrow
 -- greyed to the edge's colour with no glow), for a page inside SpookieUI's window.
+-- The strata a tip takes over the whole window it belongs to: one step above the strata of the window's top frame
+-- (the parent's ancestor right under UIParent), so the window's own border and children never draw across the tip
+-- (report 20261218-042749: Send Mail's border over its tip's text; the user: "...").
+-- A strata the caller asks for wins when it is higher.
+local STRATA = { "BACKGROUND", "LOW", "MEDIUM", "HIGH", "DIALOG", "FULLSCREEN", "FULLSCREEN_DIALOG", "TOOLTIP" }
+local STRATA_RANK = {}
+for i, name in ipairs(STRATA) do STRATA_RANK[name] = i end
+local function StrataOver(parent, asked)
+	local top = parent
+	while top and top.GetParent and top:GetParent() and top:GetParent() ~= UIParent do top = top:GetParent() end
+	local rank = math.min((STRATA_RANK[top and top.GetFrameStrata and top:GetFrameStrata() or "MEDIUM"] or 3) + 1, STRATA_RANK.FULLSCREEN_DIALOG)
+	if asked and STRATA_RANK[asked] and STRATA_RANK[asked] > rank then rank = STRATA_RANK[asked] end
+	return STRATA[rank]
+end
+
 local function BuildTip(parent, skin)
 	local tip = CreateFrame("Frame", nil, parent)
 	tip.skin = skin
@@ -934,12 +960,13 @@ function Hook.Tip(def)
 	tip:SetWidth(def.width or TIP_W)
 	tip.text:SetWidth((def.width or TIP_W) - 30)
 	if not def.parent or def.parent == UIParent then
-		tip:SetFrameStrata("DIALOG")
+		tip:SetFrameStrata(def.strata or "DIALOG")
 	else
-		tip:SetFrameLevel(def.parent:GetFrameLevel() + (def.level or 30)) -- over the parent's own children
+		-- over the whole window it belongs to (StrataOver), and over the parent's own children
+		tip:SetFrameStrata(StrataOver(def.parent, def.strata))
+		tip:SetFrameLevel(def.parent:GetFrameLevel() + (def.level or 30))
 	end
 	tip.seenKey = def.seenKey
-	if def.strata then tip:SetFrameStrata(def.strata) end
 	local height = Fill(tip, def)
 	tip:SetHeight(height)
 	Place(tip, def, height)
@@ -1011,8 +1038,8 @@ function Hook.ShowTips(owner, list, skin, strata)
 		tip = BuildTip(owner, skin)
 		tips[owner] = tip
 	end
-	-- Over the window's border (a tip may point past its edge, at a tab under it).
-	if strata then tip:SetFrameStrata(strata) end
+	-- Over the window's border (a tip may point past its edge, at a tab under it): above the whole window (StrataOver).
+	tip:SetFrameStrata(StrataOver(owner, strata))
 	tip:SetFrameLevel(math.max(owner:GetFrameLevel() + 45, 520))
 	local index = 1
 	local function Show(i, moving)

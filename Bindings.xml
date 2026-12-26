@@ -49,6 +49,10 @@
 	<Binding name="SPOOKIEUI_PLANNER" category="ADDONS">
 		SpookieUI_TogglePlanner()
 	</Binding>
+	<!-- Farming (Modules/Farming/Tracker.lua): not running, starts at the farm last chosen; running, pauses or goes on. -->
+	<Binding name="SPOOKIEUI_FARMING" category="ADDONS">
+		SpookieUI_ToggleFarming()
+	</Binding>
 	<!-- Find anything ("Find nearest" until 0.99.513; Modules/Guide/MapFind.lua, 0.99.116): beside the map's rail when the map is open, else under the
 	     minimap. Name: BINDING_NAME_SPOOKIEUI_FINDNEAREST there. -->
 	<Binding name="SPOOKIEUI_FINDNEAREST" category="ADDONS">

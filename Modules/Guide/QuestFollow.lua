@@ -273,6 +273,25 @@ local function Point(force, questID)
 end
 QF.Point = Point
 
+-- 0.99.610: the quest Guide me's plan is on now (Modules/Guide/Dungeons.lua FollowPlan; its step's quests) is the
+-- plan's to point at. That quest getting ready, being accepted or being super-tracked while the arrow is empty pointed
+-- the arrow at it from here, which ended the plan with "you chose another target" though nothing else was chosen. Now
+-- the plan keeps it: its own next step takes the arrow. show: a super-track of it brings the plan's arrow back when
+-- it had stopped. Every other quest is followed as before.
+function QF.PlanHolds(questID, why, show)
+	local G, P = ns.DungeonGuide, ns.DungeonPickup
+	local step = G and G.PlanFollowed and G.PlanFollowed() and P and P.Now and P.Now() or nil
+	if not step then return false end
+	for _, mark in ipairs(step.marks or {}) do
+		if G.QuestID(mark.key) == questID then
+			if G.Trace then G.Trace(("arrow left to the plan: quest %s %s"):format(tostring(questID), tostring(why))) end
+			if show and ns.Nav.GetTarget() == nil and G.PlanShow then G.PlanShow() end
+			return true
+		end
+	end
+	return false
+end
+
 local function StopIfOurs()
 	if Ours() then ns.Nav.Clear() end
 end
@@ -300,7 +319,7 @@ local function OnSuperTrack()
 	if id and accepted and accepted.id == id and math.abs(Now() - accepted.at) <= AUTO then
 		-- Automatic (a quest just accepted): followed, but the arrow only when it is empty - never taken.
 		followed, wasComplete = id, Complete(id)
-		if ns.Nav.GetTarget() == nil then Point(true) end
+		if ns.Nav.GetTarget() == nil and not QF.PlanHolds(id, "accepted") then Point(true) end
 		return
 	end
 	if id then
@@ -310,6 +329,7 @@ local function OnSuperTrack()
 			return
 		end
 		followed, wasComplete = id, Complete(id)
+		if QF.PlanHolds(id, "super-tracked", true) then return end
 		Point(true)
 	else
 		StopIfOurs()
@@ -324,7 +344,7 @@ local function OnProgress()
 	if complete and not wasComplete then
 		wasComplete = true
 		-- Complete: to the hand-in - when the arrow is on the quest or has stopped (arrived at the objective).
-		if Ours() or ns.Nav.GetTarget() == nil then Point(true) end
+		if Ours() or (ns.Nav.GetTarget() == nil and not QF.PlanHolds(followed, "ready")) then Point(true) end
 		return
 	end
 	wasComplete = complete

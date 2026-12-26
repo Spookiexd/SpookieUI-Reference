@@ -131,7 +131,7 @@ local function Reagents(out, class, count, items)
 				entry.reason = entry.reason .. ", " .. reason
 			else
 				entry = { ids = { best[2] }, item = best[2], target = target, own = (item or own) and true or nil,
-					reason = reason, kind = "reagent", smart = "reagents" }
+					reason = reason, kind = "reagent", smart = "reagents", made = family.made }
 				byItem[best[2]] = entry
 				out[#out + 1] = entry
 			end
@@ -778,6 +778,7 @@ end
 -- vendor on the map is known to sell it (reagents, anything else on the player's own list).
 local FOOD_CLASS, FOOD_SUBCLASS = Enum and Enum.ItemClass and Enum.ItemClass.Consumable or 0, 5
 function RL.NeedOf(entry)
+	if entry.made then return nil end -- made by the character, sold by nobody (Data/Restock.lua made; RL.Made)
 	if entry.need then return entry.need end -- "quiver" / "pouch": an ammo bag (AmmoUpgrade.lua)
 	if entry.kind == "food" or entry.kind == "drink" then return entry.kind end
 	if entry.kind == "reagent" then return "reagent" end -- 0.77.4: reagent vendors (Data/POI.lua reagents)
@@ -1000,8 +1001,18 @@ function RL.Detour(short, opts)
 	local vendor = RL.Vendor(short, opts)
 	if not vendor then
 		local none = RL.NoVendor(short, opts)
-		ns.Print(#none > 0 and ("restock: No vendor known for %s."):format(Names(none))
-			or "restock: no vendor on the map is known to sell what is short.")
+		-- (0.99.624: what is made, not bought - "Blinding Powder: Poisons, Fadeleaf 0/2")
+		local made = {}
+		for _, entry in ipairs(short or {}) do
+			local m = RL.Made(entry)
+			if m then made[#made + 1] = ("%s: %s%s"):format(RL.ShortName(entry), m.by and (m.by .. ", ") or "", RL.MadeText(entry)) end
+		end
+		if #made > 0 then ns.Print("restock: " .. table.concat(made, "; ") .. ".") end
+		if #none > 0 then
+			ns.Print(("restock: No vendor known for %s."):format(Names(none)))
+		elseif #made == 0 then
+			ns.Print("restock: no vendor on the map is known to sell what is short.")
+		end
 		return nil
 	end
 	if not (ns.Nav and ns.Nav.GuideTo(vendor.place, { who = "restock", kind = "restock", name = vendor.name, why = CoveredText(vendor) })) then
@@ -1109,7 +1120,7 @@ end
 -- At an open vendor: "doesn't sell your Wild Hog Shank" for a due row it has nothing for, else nil (review 0.78.1: never
 -- at 20 / 20).
 function RL.VendorNote(entry)
-	if not (vendorOpen and entry.ids) then return nil end
+	if not (vendorOpen and entry.ids) or entry.made then return nil end -- (made: no vendor is expected to sell it)
 	if not RL.Due(entry) then return nil end
 	local _, note = RL.Candidates(entry)
 	return note
@@ -1165,24 +1176,44 @@ function RL.ShortName(entry)
 	return (RL.EntryLabel(entry))
 end
 
+-- What filling a made entry takes (Data/Restock.lua made: no vendor sells it, the character makes it): { by, item,
+-- need, have, casts } - the skill's name, the reagent, how many of it the casts take and the bags hold. Else nil.
+function RL.Made(entry)
+	local made = entry and entry.made
+	if type(made) ~= "table" then return nil end
+	local casts = math.ceil(RL.ToBuy(entry) / math.max(1, made.yield or 1))
+	return { by = made.by, item = made.item, need = casts * (made.count or 1), have = Count(made.item), casts = casts }
+end
+-- "Fadeleaf 0/2": a made entry's reagent, held and needed.
+function RL.MadeText(entry)
+	local made = RL.Made(entry)
+	if not made then return nil end
+	return ("%s %s/%s"):format(ItemName(made.item), Thousands(made.have), Thousands(made.need))
+end
+
+-- 0.99.624: the row names the item alone - "Flash Powder x10", not "Restock Flash Powder x10" (the user, 2026-11-15:
+-- "too wordy"; the row's icon and its place in the alert stack say restock). A made entry names what it is made of
+-- and how much of that is there: "Blinding Powder x5 · Fadeleaf 0/2" (reports 20261224-014037 / 014051: "...", "you need to correctly suggest this").
 function RL.RowText(short)
 	local first = short and short[1]
 	if not first then return "Restock" end
 	local name = RL.ShortName(first)
-	if #short > 1 then return ("Restock %s +%d more"):format(name, #short - 1) end
+	if #short > 1 then return ("%s +%d more"):format(name, #short - 1) end
 	local n = first.have and RL.ToBuy(first) or 0
-	if n > 0 then return ("Restock %s x%s"):format(name, Thousands(n)) end
-	return "Restock " .. name
+	local text = n > 0 and ("%s x%s"):format(name, Thousands(n)) or name
+	local made = n > 0 and RL.MadeText(first)
+	if made then text = text .. " \194\183 " .. made end
+	return text
 end
 
 local lastShort = {}
 
 local function ShowTooltip(owner)
 	GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-	GameTooltip:SetText("Restock at a vendor", NORMAL_FONT_COLOR:GetRGB())
+	GameTooltip:SetText("Restock", NORMAL_FONT_COLOR:GetRGB()) -- (0.99.624: not "at a vendor" - some of it is made)
 	local short = Reminders.Forced("restock") and {
 		{ item = 3030, have = 312, target = 1000 }, { item = 1708, have = 4, target = 20, kind = "drink", band = 25 },
-		{ item = 3771, have = 0, target = 20, kind = "food", band = 25 }, { item = 5140, have = 2, target = 10 },
+		{ item = 3771, have = 0, target = 20, kind = "food", band = 25 }, { item = 5140, have = 2, target = 20 },
 	} or lastShort
 	for _, entry in ipairs(short) do
 		local label, iconItem = RL.EntryLabel(entry)
@@ -1195,6 +1226,15 @@ local function ShowTooltip(owner)
 		-- 0.78.1: why the ammo target is what it is, and a vendor that does not sell the kept food.
 		local note = entry.note or RL.VendorNote(entry)
 		if note then GameTooltip:AddLine("    " .. note, DISABLED_FONT_COLOR:GetRGB()) end
+		-- 0.99.624: a made entry - the skill that makes it, and its reagent held of needed (white once there is enough)
+		local made = RL.Made(entry)
+		if made then
+			local enough = made.have >= made.need
+			local c = enough and HIGHLIGHT_FONT_COLOR or DISABLED_FONT_COLOR
+			GameTooltip:AddDoubleLine(("    |T%s:14:14:0:0|t %s"):format(tostring(Icon(made.item)), ItemName(made.item)),
+				("%s / %s"):format(Thousands(made.have), Thousands(made.need)), c.r, c.g, c.b, c.r, c.g, c.b)
+			if made.by then GameTooltip:AddLine("    " .. made.by, DISABLED_FONT_COLOR:GetRGB()) end
+		end
 	end
 	local listName = ns.RestockLists and ns.RestockLists.Active() or "Default"
 	GameTooltip:AddLine(("From your restock list %s (/restock)"):format(listName), DISABLED_FONT_COLOR:GetRGB())

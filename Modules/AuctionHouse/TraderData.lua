@@ -302,21 +302,39 @@ end
 -- mark this one"): a Buy under set by a click on a listing is a pick (w.pick) - the item's while it shows. It goes
 -- when another item is picked, when the window opens anew and when the Auction House closes (TD.DropPicks). One
 -- written into the boxes stays, as before.
-function TD.SetUnder(itemID, copper, pick)
+-- 0.99.524 (reports 20261214-230028, "...", and -230122): a pick also holds how many (w.pickN):
+-- the auctions from the top through the clicked line. Each bid takes one off (TD.PickTake); none left, nothing is
+-- bought. count nil: no number, every one at or under the price.
+local pickSerial = {} -- itemID -> a number that is new with every pick (a late answer never counts on another pick)
+function TD.SetUnder(itemID, copper, pick, count)
 	local w = Store().watch[itemID]
 	if not w then return end
 	copper = Plain(copper, "number")
 	local to = copper and copper > 0 and math.floor(copper) or nil
 	-- (the same price written again - the boxes are read back when the pointer leaves one - leaves a pick a pick)
-	if pick or to ~= w.under then w.pick = to ~= nil and pick and true or nil end
+	if pick or to ~= w.under then
+		w.pick = to ~= nil and pick and true or nil
+		w.pickN = w.pick and Plain(count, "number") or nil
+		pickSerial[itemID] = (pickSerial[itemID] or 0) + 1
+	end
 	w.under = to
 	TD.UnderChanged(itemID)
 end
 function TD.Picked(itemID) local w = Store().watch[itemID] return w ~= nil and w.pick == true and w.under ~= nil end
+-- How many the pick still takes (nil: no pick, or one without a number), and the pick's own number.
+function TD.PickLeft(itemID)
+	if not TD.Picked(itemID) then return nil end
+	return Store().watch[itemID].pickN, pickSerial[itemID]
+end
+-- A bid of the pick went out (by -1) or came to nothing (by 1): only on the pick it was sent for.
+function TD.PickTake(itemID, serial, by)
+	local left, now = TD.PickLeft(itemID)
+	if left and serial == now then Store().watch[itemID].pickN = math.max(0, left + by) end
+end
 -- (no word to the listeners: the window paints anew where this is called from, and a closed Auction House shows none)
 function TD.DropPicks()
 	for _, w in pairs(Store().watch) do
-		if type(w) == "table" and w.pick then w.under, w.pick = nil, nil end
+		if type(w) == "table" and w.pick then w.under, w.pick, w.pickN = nil, nil, nil end
 	end
 end
 -- The sale's sound off for an item (0.99.498; TraderSales.lua plays it): nil - on, as for every item to start with.
@@ -1025,6 +1043,29 @@ function TD.Candles(itemID, seconds, faction)
 			if c.o < c.l then c.l = c.o end
 		end
 	end
+	-- Your own trades (0.99.524, report 20261214-195807: "..."): the web data looks at the house once an hour and misses what happens between - it had 16g and "0 sold" in
+	-- the hour he sold one at 35g. What you paid or got is a price the item went for: the frame's wick reaches it, and
+	-- the units sold are at least yours. A frame without a candle gets one, within the chart's own time.
+	-- (After the loop above: your price is no close the next frame opens at.)
+	if here and order[1] then
+		local from, added, own = order[1].t, false, {}
+		for _, m in ipairs(TD.Marks(itemID)) do
+			local start = math.floor(m.t / seconds) * seconds
+			if start >= from and m.p > 0 then
+				local c = byStart[start]
+				if not c then
+					c = { t = start, o = m.p, h = m.p, l = m.p, c = m.p, q = 0 }
+					byStart[start], added = c, true
+					order[#order + 1] = c
+				end
+				if m.p > c.h then c.h = m.p end
+				if m.p < c.l then c.l = m.p end
+				own[c] = (own[c] or 0) + m.n
+				if seconds >= 3600 then c.v = math.max(c.v or 0, own[c]) end
+			end
+		end
+		if added then table.sort(order, function(a, b) return a.t < b.t end) end
+	end
 	return order
 end
 
@@ -1093,6 +1134,7 @@ function TD.Buyable(itemID)
 	if not (s and s.at) or s.commodity then return false end
 	if snipes[itemID] and #snipes[itemID] > 0 then return true end
 	local under = TD.Under(itemID)
+	if TD.PickLeft(itemID) == 0 then return false end
 	return under ~= nil and s.other ~= nil and s.other <= under
 end
 -- 0.99.494 (report 20261212-033515, "..."; liveTrace 03:47-03:52 and 04:12-04:14: 458

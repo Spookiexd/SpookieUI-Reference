@@ -3,8 +3,12 @@
 --   * Widget 300 x 176: nav box 40 (where to go: the NPC and its zone; click = the arrow; gear = options; close =
 --     Leave route), the step box 104 (current step: range, icon 36 = the action button, name, [F] + what F does; the
 --     next two steps), the skill bar 150 and the pager (back / next step by hand). Right-click: the plan, read-only.
+--   * What to do is one errand (PlannerDecide.lua E.Decide: shop, mail, train, craft ...), worked out from counts and the
+--     skill - never from which window is open. What F does about it now is the action (ACT below), the only place that
+--     looks at windows; it can never answer with another errand (2026-12-16, after 25 places each asked which window was
+--     open: docs/research/2026-12-16-planner-root-causes.md, causes D and K).
 --   * F (an override binding owned by the widget, only while it shows and out of combat) clicks one secure button.
---     What it does is the step's next action (rulebook "Crafting and the talk key", 2026-11-30, live-proven):
+--     What it does is the errand's next action (rulebook "Crafting and the talk key", 2026-11-30, live-proven):
 --       Target <NPC> (macro /target) -> Talk (F re-bound to INTERACTTARGET until the NPC's window opens) -> Train /
 --       Buy (trainer service, vendor item) -> Buy N <item> on the AH (Blizzard's buy page, the count set only for
 --       listings within PRICE_SLACK of the scan's price; RUN.BuyCount, PageAction) -> Open <profession>
@@ -19,6 +23,7 @@ local P = ns.Professions
 local R = ns.ProfessionRoute
 local S = ns.ProfessionSources
 local L = ns.RecipesList
+local E = ns.PlannerDecide
 local Motion = ns.Motion
 local Guard = ns.Guard("professions")
 -- Mining's Smelting window (spell 2656 in the client's Mining skill line): bars a route smelts are made there
@@ -33,7 +38,8 @@ ns.PlannerRun = RUN
 
 local PL -- ns.Planner (Planner.lua loads before)
 local KEY = "F"
-local W, H = 300, 182
+-- 340 x 206 since 0.99.552 (the user 2026-12-18, the step box sketch: three lines of their own, nothing cut; was 300 x 182)
+local W, H = 340, 206
 local PRICE_SLACK = 1.25 -- an AH buy goes through when the unit price is at most this times the planned one
 
 local widget, keyBtn, prompt, confirm
@@ -66,85 +72,35 @@ local function Step(run, i) run = run or Run() return run and run.steps[i or run
 
 local function Prof(run) return P.MyProfession(run.line) end
 
--- The cushion (0.99.387; the user 2026-12-04, reports 095623 / 095717: "..."; a crafting planner he trusts buys with one): a yellow or green
--- recipe gives its point only now and then, so the crafts a step takes are a guess - the expected number is too few
--- half of the times. What is bought covers the expected crafts plus CUSHION_Z deviations of that guess (about five
--- steps in six then need no second visit), never more than CUSHION_CAP of the expected number on top.
-RUN.CUSHION_Z, RUN.CUSHION_CAP = 1, 0.5
--- The later steps' cushion in buy-all (RouteNeed), pooled per item. 0 since 0.99.418 (docs/harness/profaudit.lua, every
--- profession on a real scan, 300 simulated runs: with Z 1 the route still had to go back to the AH in 57-87 % of runs
--- and left twice as much over - Blacksmithing 35 gold, Tailoring 40; with 0, 16 and 15): each later step buys its own
--- cushion when it starts (Missing), so buy-all pays only for what the route is expected to use.
-RUN.CUSHION_LATER_Z = 0
-function RUN.Cushion(st, share)
-	local expected = (st.crafts or 1) * share
-	return math.min(RUN.CUSHION_Z * math.sqrt(math.max(0, (st.var or 0) * share)), RUN.CUSHION_CAP * expected)
-end
-
 -- The tools of a recipe that you do not carry (Data/ProfessionTools.lua: per tool the items that serve, the simplest
--- first): { { item = the simplest, alts = { every item that serves } }, ... }.
+-- first): { { item = the simplest, alts = { every item that serves } }, ... }. count: what you carry of an item.
 local NO_TOOLS = {}
-function RUN.MissingTools(spell)
+local toolLists = {} -- spell -> every tool of it (the data's text read once)
+function RUN.MissingTools(spell, count)
 	local T = ns.Data.ProfessionTools
 	local text = T and T.spells and spell and T.spells[spell]
 	if not text then return NO_TOOLS end
-	local out = {}
-	for part in text:gmatch("[^,]+") do
-		local alts, have = {}, false
-		for id in part:gmatch("%d+") do
-			id = tonumber(id)
-			alts[#alts + 1] = id
-			if PL.CarryCount(id) > 0 then have = true end
+	local list = toolLists[text]
+	if not list then
+		list = {}
+		for part in text:gmatch("[^,]+") do
+			local alts = {}
+			for id in part:gmatch("%d+") do alts[#alts + 1] = tonumber(id) end
+			if alts[1] then list[#list + 1] = { item = alts[1], alts = alts } end
 		end
-		if not have and alts[1] then out[#out + 1] = { item = alts[1], alts = alts } end
+		toolLists[text] = list
 	end
-	return out
+	local out
+	for _, tool in ipairs(list) do
+		local have = false
+		for _, id in ipairs(tool.alts) do if (count or PL.CarryCount)(id) > 0 then have = true break end end
+		if not have then
+			out = out or {}
+			out[#out + 1] = tool
+		end
+	end
+	return out or NO_TOOLS
 end
--- How many crafts of a recipe what you own covers (bags, bank and mail).
-local function CanCraft(r)
-	local can
-	for _, rg in ipairs(r.reagents) do
-		local n = math.floor(PL.Owned(rg[1]) / math.max(1, rg[2]))
-		if not can or n < can then can = n end
-	end
-	return can or 0
-end
-
--- What the current step still needs bought: { { item, count }, ... } after what is owned; then the crafts still
--- expected for its points left ("about N left"), the recipe, and the crafts its materials are counted for.
--- The hold (0.99.387): once the step's materials were all there (run.stocked), nothing more is asked for it while
--- you can still craft it once - the count used to follow every craft made and every point gained, so one robe made
--- with no point sent you back for one robe's materials, and a point gained re-counted the rest. Out of materials
--- before the step's end: one more round, for the points left, with its cushion.
-local function Missing(run, st)
-	local r = PL.StepRecipe(run.line, st)
-	if not r then return {} end
-	local prof = Prof(run)
-	local skill = prof and prof.skill or st.from
-	-- the points left of THIS step: from its start when the skill is not there yet (plantest 2026-12-01: a later step
-	-- counted from 53 asked for 110 Fine Leather Gloves instead of 6)
-	local left = math.max(0, st.to - math.max(skill, st.from))
-	local span = math.max(1, st.to - st.from)
-	local share = left / span
-	local crafts = math.max(1, math.ceil((st.crafts or 1) * share - 1e-9))
-	local stock = math.max(crafts, math.ceil((st.crafts or 1) * share + RUN.Cushion(st, share) - 1e-9))
-	local can = CanCraft(r)
-	local mark = run.stocked
-	if mark and (mark.spell ~= st.spell or mark.to ~= st.to or left <= 0) then
-		run.stocked = nil
-		mark = nil
-	end
-	if mark and can >= 1 then return {}, math.min(crafts, can), r, math.min(stock, can) end
-	run.stocked = nil
-	local out = {}
-	for _, rg in ipairs(r.reagents) do
-		local need = rg[2] * stock - PL.Owned(rg[1])
-		if need > 0 then out[#out + 1] = { rg[1], need } end
-	end
-	if #out == 0 and left > 0 then run.stocked = { spell = st.spell, to = st.to } end
-	return out, crafts, r, stock
-end
-RUN.Missing = Missing
 
 local function TargetName()
 	if not UnitExists("target") then return nil end
@@ -188,24 +144,6 @@ local function SpecialRank(line, name)
 end
 
 RUN.SpecialRank = SpecialRank
-
--- The NPC to go to: a trainer for a rank, the recipe's best source when it is not known yet.
-local function Destination(run, st)
-	if st.kind == "train" then
-		local state = S.RankState({ line = run.line, skill = st.at, cap = st.at })
-		local npc = state and state.trainers and state.trainers[1]
-		if not npc then npc = SpecialRank(run.line, state and state.rank and state.rank.name or st.name) end
-		return npc, "Trainer", state and state.rank
-	end
-	local recipe = P.Recipe(st.spell)
-	if recipe and not PL.KnownRecipe(recipe) then
-		-- the source the route priced (Planner.lua PL.LearnOption): a trainer or vendor of your side, else the AH
-		local how = PL.LearnOption(recipe, RUN.recipeMiss and RUN.recipeMiss[recipe.spell])
-		if how and how.npc then return how.npc, how.kind == "trainer" and "Trainer" or "Vendor", nil, how.option end
-		if how and how.kind == "ah" then return nil, "Auction House", nil, { kind = "ah" } end
-	end
-	return nil
-end
 
 -- name: the service's whole name ("Expert Leatherworking"); or rank + prof: a rank's service, whose second word is the
 -- profession's own or its craftsman's (0.99.409, report 20261206-024209 at Kray: "...", where
@@ -276,37 +214,74 @@ local function Open(kind)
 	return false
 end
 
--- The nearest NPC of a place kind (Guide's Find nearest data, Data/POI.lua): { name, c, x, y, z, zone } for the
--- arrow and the /target, or nil. kinds: { kindTable, ... }.
-local function NearestNpc(kinds)
+--------------------------------------------------------------------------------
+-- Places: one way to choose where an errand is done (2026-12-16; before it the Auction House, the mailbox, the bank and the
+-- vendors were the nearest by a straight line from you, the trainers by travel time, and each answer could change with
+-- every step you took). The way is travel time, counted on to where the NEXT errand is done; a place is chosen when its
+-- errand starts and kept until it is over (RUN.Place).
+--------------------------------------------------------------------------------
+
+-- Every place of a kind (Guide's Find nearest data, Data/POI.lua) on your continent: { name, c, x, y, z, yards, row }.
+local function PlacesOf(kind)
 	local D = ns.MapFindData
-	if not (D and D.Nearest and D.From) then return nil end
-	local from = D.From()
-	if not from then return nil end
-	local row = D.Nearest(kinds, from, 1)[1]
-	if not (row and row.place) then return nil end
-	local p = row.place
-	return { name = row.name, c = p.c, x = p.wx, y = p.wy, z = p.wz, zone = D.Where and D.Where(row) or nil, yards = row.yards }
+	local from = D and D.Rows and D.KINDS and D.KINDS[kind] and D.From and D.From()
+	local out = {}
+	for _, row in ipairs(from and D.Rows(D.KINDS[kind], from) or {}) do
+		local p = row.place
+		if p then out[#out + 1] = { name = row.name, c = p.c, x = p.wx, y = p.wy, z = p.wz, yards = row.yards, row = row } end
+	end
+	return out
 end
-local function Auctioneer() local D = ns.MapFindData return D and D.KINDS and D.KINDS.auction and NearestNpc({ D.KINDS.auction }) end
--- The nearest vendor that SELLS this item (Data/ReagentVendors.lua, classic-db's vendor lists), of your side or
--- neutral, on your continent: { name, c, x, y, z, zone } or nil. Facts only (the user 2026-12-02: "..."):
--- the nearest "Trade Supplies" vendor whatever it sells sent you from Gadgetzan to Jandia in Thousand Needles for
--- Refreshing Spring Water, which four NPCs in Gadgetzan sell. nil: no vendor known - the caller says so.
+local function AsPlace(npc) return npc and npc.c and npc.x and npc.y and { c = npc.c, wx = npc.x, wy = npc.y, wz = npc.z } or nil end
+local function Standing() return ns.MapFindData and ns.MapFindData.From and ns.MapFindData.From() or nil end
+-- The one of them nearest by travel time, the way on to `onward` (an npc, or nil) counted with it, and those seconds.
+local function NearestOf(list, onward)
+	local Nav = ns.Nav
+	local best, seconds
+	if Nav and Nav.Nearest then
+		local ranked = Nav.Nearest(list, { place = AsPlace, from = Standing() })
+		best, seconds = ranked[1] and ranked[1].item, ranked[1] and ranked[1].seconds
+		local to = AsPlace(onward)
+		if to and ranked[1] and ranked[1].seconds then
+			local few, ahead = {}, {}
+			for i = 1, math.min(6, #ranked) do few[i] = ranked[i] end
+			for _, entry in ipairs(Nav.Nearest(few, { place = function(e) return AsPlace(e.item) end, from = to })) do ahead[entry.item] = entry.seconds end
+			local least
+			for _, e in ipairs(few) do
+				local way = e.seconds and ahead[e] and e.seconds + ahead[e]
+				if way and (not least or way < least) then best, least, seconds = e.item, way, way end
+			end
+		end
+	else
+		for _, npc in ipairs(list) do if not best or (npc.yards or math.huge) < (best.yards or math.huge) then best = npc end end
+	end
+	if best and best.row and not best.zone then
+		local D = ns.MapFindData
+		best.zone = D and D.Where and D.Where(best.row) or nil
+		best.row = nil
+	end
+	return best, seconds
+end
+local function Auctioneer() return NearestOf(PlacesOf("auction")) end
+local function Mailbox(onward) return NearestOf(PlacesOf("mailbox"), onward) end
+
 -- A neutral NPC inside a capital serves that capital's side only (its guards and its own reaction: a planner rule of
 -- the same kind, 2026-12-03) - the vendor's zone, once per vendor.
 local CAPITAL_SIDE = { Orgrimmar = "H", ["Thunder Bluff"] = "H", Undercity = "H", ["Stormwind City"] = "A", Ironforge = "A", Darnassus = "A" }
 local vendorZone = {}
-local function ServesYou(v, side)
-	if v[2] == side then return true end
-	if v[2] ~= "N" then return false end
+local function VendorZone(v)
 	local zone = vendorZone[v]
 	if zone == nil then
 		local Nav = ns.Nav
 		zone = Nav and Nav.PlaceZone and select(4, Nav.PlaceZone({ c = v[3], wx = v[4], wy = v[5], wz = v[6] })) or false
 		vendorZone[v] = zone
 	end
-	local only = zone and CAPITAL_SIDE[zone]
+	return zone or nil
+end
+local function ServesYou(v, side)
+	if v[2] == side then return true end
+	if v[2] ~= "N" then return false end
+	local only = CAPITAL_SIDE[VendorZone(v) or ""]
 	return not only or only == side
 end
 -- The data names this vendor as a seller of the item (any of them, not only the nearest).
@@ -320,42 +295,69 @@ local function SoldBy(id, name)
 	end
 	return false
 end
--- also: other items to buy at a vendor too - the vendor that sells the most of them wins, the nearest of those (the
--- user 2026-12-03, a crafting planner's rule: "one vendor for the whole row", not the nearest per item and a second walk).
-local function VendorFor(id, also)
+-- The vendors that SELL this item (Data/ReagentVendors.lua, classic-db's vendor lists), of your side or neutral, on your
+-- continent, less those seen without it this session: fn(vendor, index), true stops. Facts only (the user 2026-12-02:
+-- "..."): the nearest "Trade Supplies" vendor whatever it sells sent you from Gadgetzan to Jandia in Thousand
+-- Needles for Refreshing Spring Water, which four NPCs in Gadgetzan sell.
+local function EachSeller(id, fn)
 	local data = ns.Data and ns.Data.ReagentVendors
 	local list = data and data.items[id]
-	local from = ns.MapFindData and ns.MapFindData.From and ns.MapFindData.From()
-	if not (list and from) then return nil end
-	local side = ns.MySide and ns.MySide() or "H"
-	local sells = {} -- vendor index -> how many of `also` it sells
-	for _, other in ipairs(also or {}) do
-		local olist = other ~= id and data.items[other]
-		if olist then
-			for token in olist:gmatch("[^,]+") do
-				local index = tonumber(token:match("%d+"))
-				if index then sells[index] = (sells[index] or 0) + 1 end
-			end
-		end
-	end
-	local best, bestD, bestN
+	local from = Standing()
+	if not (list and from) then return end
+	local side, miss = ns.MySide and ns.MySide() or "H", RUN.vendorMiss and RUN.vendorMiss[id]
 	for token in list:gmatch("[^,]+") do
 		local index = tonumber(token:match("%d+"))
 		local v = data.vendors[index]
-		local miss = RUN.vendorMiss and RUN.vendorMiss[id]
-		if v and v[3] == from.c and ServesYou(v, side) and not (miss and miss[v[1]]) then
-			local dx, dy = v[4] - from.wx, v[5] - from.wy
-			local d = dx * dx + dy * dy
-			local n = sells[index] or 0
-			if not bestD or n > bestN or (n == bestN and d < bestD) then best, bestD, bestN = v, d, n end
+		if v and v[3] == from.c and not (miss and miss[v[1]]) and ServesYou(v, side) and fn(v, index) then return end
+	end
+end
+-- Whether one is known (asked for every item at every decision: kept until you change continent or a vendor lacks it).
+local sellers, sellersKey = {}, nil
+local function SellerKnown(id)
+	local from = Standing()
+	local key = (from and from.c or "?") .. ":" .. (RUN.vendorMisses or 0)
+	if key ~= sellersKey then sellers, sellersKey = {}, key end
+	if sellers[id] == nil then
+		sellers[id] = false
+		EachSeller(id, function() sellers[id] = true return true end)
+	end
+	return sellers[id]
+end
+function RUN.VendorMiss(id, name)
+	RUN.vendorMiss = RUN.vendorMiss or {}
+	RUN.vendorMiss[id] = RUN.vendorMiss[id] or {}
+	if not RUN.vendorMiss[id][name] then
+		RUN.vendorMiss[id][name] = true
+		RUN.vendorMisses = (RUN.vendorMisses or 0) + 1
+	end
+end
+-- The vendor for a list of items: one for the whole row rather than the nearest per item and a second walk (the user
+-- 2026-12-03, a crafting planner's rule), but never half the world away for it: an item he does not sell counts as
+-- ANOTHER_STOP seconds more.
+local ANOTHER_STOP = 90
+local function VendorFor(ids, onward)
+	local sells, list, most = {}, {}, 0
+	for _, id in ipairs(ids) do
+		EachSeller(id, function(v)
+			if not sells[v] then sells[v] = 0 list[#list + 1] = v end
+			sells[v] = sells[v] + 1
+			most = math.max(most, sells[v])
+		end)
+	end
+	local best, least
+	for n = most, 1, -1 do
+		local some = {}
+		for _, v in ipairs(list) do if sells[v] == n then some[#some + 1] = v end end
+		for i, v in ipairs(some) do some[i] = { name = v[1], c = v[3], x = v[4], y = v[5], z = v[6], vendor = v } end
+		local npc, seconds = NearestOf(some, onward)
+		if npc then
+			local cost = (seconds or 0) + (most - n) * ANOTHER_STOP
+			if not best or cost < least then best, least = npc, cost end
 		end
 	end
-	if not best then return nil end
-	local Nav = ns.Nav
-	local zone = Nav and Nav.PlaceZone and select(4, Nav.PlaceZone({ c = best[3], wx = best[4], wy = best[5], wz = best[6] }))
-	return { name = best[1], c = best[3], x = best[4], y = best[5], z = best[6], zone = zone }
+	if best then best.zone, best.vendor = VendorZone(best.vendor), nil end
+	return best
 end
-local function Mailbox() local D = ns.MapFindData return D and D.KINDS and D.KINDS.mailbox and NearestNpc({ D.KINDS.mailbox }) end
 
 -- Go to that NPC and open its window: Target, then Talk (the same key; Interact opens an auctioneer or a vendor).
 local function GoTo(npc, role, doing, item)
@@ -389,7 +391,10 @@ local function IsCommodity(id)
 end
 RUN.IsCommodity = IsCommodity
 
-local function AHItem(id, count, label)
+-- show: a pattern - F's second press puts it in Blizzard's own search box (Blizzard's chat-link path, as a shift-click
+-- does) instead of buying it here: the player presses Enter, sees the listing and its price on the Buy tab and buys
+-- with Buy Now (the user 2026-12-18: "...").
+local function AHItem(id, count, label, show)
 	local name = ItemName(id)
 	-- a commodity: the commodity buy (OpenBuy), as the materials are bought
 	if IsCommodity(id) then
@@ -402,26 +407,31 @@ local function AHItem(id, count, label)
 	end
 	-- (0.99.415, report 20261206-045058: "..." - the item's name stood in
 	-- both the title and the line, cut off twice. The item is the title (doing) with its own icon; the line is short.)
-	if s.pending then return { kind = "wait", doing = name, item = id, text = "Searching...", at = "Auction House" } end
+	if s.pending then return { kind = "wait", doing = name, item = id, text = "Searching...", at = "Auction House", pending = true } end
 	local best = s.best
 	if not best then
 		return { kind = "ahsearch", item = id, count = count, have = have, total = total, doing = name,
 			text = ("None listed - have %d of %d: search again"):format(have, total) }
 	end
 	-- no scan price: nothing to hold the price to, so F does not buy it (the user 2026-12-05: "...")
-	local planned = S.AuctionPrice(id)
+	local planned = RUN.PlanUnit(id, 1)
 	if not planned then
 		return { kind = "wait", doing = name, item = id, text = "No scan price: buy it by hand", at = "Auction House" }
 	end
 	if best.buyout > planned * PRICE_SLACK then
+		C_Timer.After(0, Guard(function() RUN.TooDear(id, best.buyout, planned) end))
 		return { kind = "wait", doing = name, item = id, text = ("Dearer now: %s (plan %s)"):format(P.CoinShort(best.buyout), P.CoinShort(planned)), at = "Auction House" }
+	end
+	if show then
+		return { kind = "ahshow", item = id, auction = best.auctionID, price = best.buyout, have = have, total = total, doing = name,
+			text = ("Show in AH: %s"):format(P.CoinShort(best.buyout)) }
 	end
 	return { kind = "ahbid", item = id, auction = best.auctionID, price = best.buyout, have = have, total = total,
 		text = ("%s %s for %s"):format(label or "Buy", name, P.CoinShort(best.buyout)) .. progress }
 end
 
 -- Unlock quests (Data/ProfessionQuests.lua, the user 2026-12-02: "..."). A train step whose rank comes from a quest (Artisan Cooking:
--- Clamlette Surprise at Dirge Quikcleave) guides through it: its items go on the route's shopping list (MissingAll, so
+-- Clamlette Surprise at Dirge Quikcleave) guides through it: its items go on the round's shopping list (QuestNeed, so
 -- they are bought with F at the AH before the trip), then take the quest, get what is left, hand it in. Every line says
 -- what happens ("Take Clamlette Surprise"), never only "Talk to". Taking and handing in press Blizzard's own buttons
 -- (the gossip quest button, Accept, Continue, Complete Quest) through the key's secure click, as a mouse click does.
@@ -556,7 +566,7 @@ local function QuestAction(q)
 			return { kind = "wait", role = "Mailbox", doing = "Get your mail", npc = box, at = "Mailbox",
 				text = title .. ": get your mail" }
 		end
-		-- the AH errands (NextAction, MissingAll) buy what is listed; here what is still needed
+		-- the round's list bought what was for sale; here what is still needed
 		local auc = Auctioneer()
 		if auc and auc.zone == Plain(GetRealZoneText and GetRealZoneText(), "string") and not Open("ah") then
 			local a = GoTo(auc, "Auction House", "Buy for " .. title, short[1][1])
@@ -603,566 +613,71 @@ local function TimeSuffix(a)
 	if fl then parts[#parts + 1] = fl > 0 and ("fire " .. Clock(fl)) or "fire out" end
 	return #parts > 0 and (" - " .. table.concat(parts, ", ")) or ""
 end
-RUN.TimeSuffix = TimeSuffix
+
+-- The same clock as its own words ("0:40 left, fire 2:10"), for the box's grey third line (the user 2026-12-19: the F
+-- line broke into two rows with the clock on it - "...", "two rows of text for no reason")
+-- Blizzard's profession rank bar in the widget's bar place (see the widget's build), or nothing when the template
+-- cannot be had; bar.blz then carries it and the drawn bar's pieces hide.
+function RUN.BlizzardBar(f, bar)
+	if C_AddOns and C_AddOns.IsAddOnLoaded and not C_AddOns.IsAddOnLoaded("Blizzard_ProfessionsTemplates") and C_AddOns.LoadAddOn then
+		pcall(C_AddOns.LoadAddOn, "Blizzard_ProfessionsTemplates")
+	end
+	local ok, blz = pcall(CreateFrame, "Frame", nil, f, "ProfessionsRankBarTemplate")
+	if not (ok and blz and blz.Fill and blz.Mask and blz.Rank and blz.Update) then return end
+	local BW = 200
+	blz.ownerManagesEvents = true -- (we call Update; it listens to nothing itself)
+	-- (the template's strata is BACKGROUND: under the widget's own plate it drew nothing - uisim 2026-12-19)
+	blz:SetFrameStrata(f:GetFrameStrata())
+	blz:SetFrameLevel(f:GetFrameLevel() + 3)
+	if blz.Rank.SetFrameLevel then blz.Rank:SetFrameLevel(f:GetFrameLevel() + 5) end
+	blz:SetWidth(BW)
+	blz.Background:SetWidth(BW)
+	blz.Border:SetWidth(BW)
+	blz.Fill:SetWidth(BW - 12)
+	blz.Mask:SetWidth(1)
+	blz.Flare:ClearAllPoints()
+	blz.Flare:SetPoint("RIGHT", blz.Mask, "RIGHT", 0, 0)
+	blz:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -176) -- (PAD 10, 4 left: the frame art's own margin)
+	blz.Rank.Text:SetFontObject("GameFontHighlightSmall")
+	bar.blz = blz
+	bar.bg:Hide() bar.fill:SetAlpha(0) bar.shine:Hide() bar.text:Hide()
+	for _, t in ipairs(bar.rim) do t:Hide() end
+	bar:ClearAllPoints()
+	bar:SetPoint("TOPLEFT", blz, "TOPLEFT", 5, -3)
+	bar:SetSize(BW - 12, 18)
+end
+
+-- Draws Blizzard's bar: the profession's art (its own fill and flare when Blizzard has them for it), the share of the
+-- route's goal, our "247 / 260" over Blizzard's "Engineering 247/300".
+function RUN.DrawBlizzardBar(bar, line, skill, target)
+	local blz = bar.blz
+	if not blz then return false end
+	local info = C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID and select(2, pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, line))
+	local pi = {}
+	if type(info) == "table" then for k, v in pairs(info) do pi[k] = v end end
+	pi.professionName = type(pi.professionName) == "string" and pi.professionName or ""
+	pi.skillLevel, pi.maxSkillLevel, pi.skillModifier = skill, math.max(1, target), 0
+	local ok, err = pcall(blz.Update, blz, pi)
+	if not ok then ns.HandleError(err) return false end
+	blz.Rank.Text:SetText(("%d / %d"):format(skill, target))
+	return true
+end
+
+local function TimeWords(a) return (TimeSuffix(a):gsub("^ %- ", "")) end
 -- "Requires Cooking Fire" -> "Cooking Fire" (SPELL_FAILED_REQUIRES_SPELL_FOCUS, the client's own words), else nil
 local function FocusOf(msg)
 	local fmt = type(SPELL_FAILED_REQUIRES_SPELL_FOCUS) == "string" and SPELL_FAILED_REQUIRES_SPELL_FOCUS or "Requires %s"
 	local pat = "^" .. fmt:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)") .. "$"
 	return type(msg) == "string" and msg:match(pat) or nil
 end
--- the craft step's action when it stopped or its fire is out; nil: craft on
-local function CraftStopAction(run, st, crafts)
-	local stop = RUN.craftStop
-	local fl = FireLeft()
-	local cs = CastSeconds(st.spell) or 0
-	local fireOut = run.line == 185 and fl ~= nil and fl <= cs
-	if not stop and not fireOut then return nil end
-	if (stop and stop.focus and run.line == 185) or fireOut then
-		for _, kit in ipairs(FIRE_KITS) do
-			if PL.BagCount(kit) > 0 then return { kind = "use", item = kit, fire = true, text = "Light a fire: " .. ItemName(kit) } end
-		end
-		return { kind = "wait", text = "Needs a cooking fire: stand by one, or get a campfire kit" }
-	end
-	if stop.focus then return { kind = "wait", text = "Needs " .. stop.focus } end
-	return { kind = "craft", spell = st.spell, count = crafts, text = ("Stopped: %s - %s to go on"):format(stop.text, KEY) }
-end
-
--- The next thing to do on this step: { kind, text, ... }.
-local function StepAction(run)
-	local st = Step(run)
-	if not st then return { kind = "done", text = "Route done" } end
-	local npc, role, rank, opt = Destination(run, st)
-	if st.kind == "train" then
-		local name = rank and rank.name or st.name
-		local uq = UnlockQuest(run.line, st.at)
-		if uq and not QuestDone(uq) then return QuestAction(uq) end
-		-- 0.99.411 (reports 20261206-030912/030929 at Kray: "..."): a trainer's window that does not list the rank at all is not the place - the step goes on
-		-- to the rank's own trainer; one that lists it unavailable (a level, a skill) says so in its window
-		local info = P.LineInfo(run.line)
-		local listed = Open("trainer") and RUN.RankListed(name, info and info.name or "")
-		if Open("trainer") and listed then
-			-- a rank's service is "<rank> <profession>" (live 2026-12-01: "Expert Leatherworking"); the rank word alone
-			-- would match another profession's rank at that trainer
-			local index = TrainerIndex(name, info and info.name or "")
-			if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = "Train " .. name } end
-			return { kind = "wait", text = "Train " .. name .. " in the window" }
-		end
-		if npc then
-			if TargetName() == npc.name then return { kind = "talk", npc = npc, text = "Talk to " .. npc.name } end
-			return { kind = "target", npc = npc, text = "Target " .. npc.name, role = role }
-		end
-		local _, book = SpecialRank(run.line, name)
-		if book then
-			if PL.BagCount(book) > 0 then return { kind = "use", item = book, text = "Read " .. ItemName(book) } end
-			if PL.InMail(book) > 0 then return { kind = "wait", text = "Get your mail: " .. ItemName(book), npc = Mailbox(), role = "Mailbox", doing = "Get your mail" } end
-			return { kind = "wait", text = "Buy " .. ItemName(book) .. " (a vendor or the Auction House)" }
-		end
-		return { kind = "wait", text = "Find a " .. ((P.LineInfo(run.line) or {}).name or "") .. " trainer" }
-	end
-	-- a recipe not known yet
-	local recipe = P.Recipe(st.spell)
-	if recipe and not PL.KnownRecipe(recipe) then
-		-- the recipe item already owned, however it was bought (a vendor, the AH): learn it from the bags, or fetch it from
-		-- the mail - never buy another (live 2026-12-02: Recipe: Nightfin Soup bought twice from Gikkix, 2 gold each, and
-		-- it asked for a third; only the AH path had this)
-		local rid = recipe.recipeItem
-		if rid then
-			-- just bought: the bags answer a moment later; no second purchase meanwhile
-			local rb = RUN.recentBuy
-			if rb and rb.item == rid and GetTime() - rb.at < 5 and PL.BagCount(rid) == 0 then return { kind = "wait", text = "Buying " .. ItemName(rid) .. "..." } end
-			if PL.BagCount(rid) > 0 then return { kind = "use", item = rid, doing = "Learn " .. ItemName(rid), text = "Learn " .. ItemName(rid) } end
-			if PL.InMail(rid) > 0 then
-				return { kind = "wait", text = "Get your mail: " .. ItemName(rid), npc = Mailbox(), role = "Mailbox", at = "Mailbox", doing = "Get your mail", item = rid }
-			end
-		end
-		-- whatever trainer is open: it teaches it -> learn it here (plantest 2026-12-01: Karolek's window listed Embossed
-		-- Leather Gloves while F still said "Target Kamari", the trainer the route had picked)
-		if Open("trainer") then
-			local index = TrainerIndex(S.Name(recipe))
-			if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = "Learn " .. S.Name(recipe) } end
-		end
-		-- 0.99.414 (report 20261206-042837 at Kray: "..."): the trainer
-		-- we were sent to, its window open, without the recipe in it at all - not that trainer again this session, the next
-		-- one of the recipe (Planner.lua PL.LearnOption)
-		if npc and role == "Trainer" and Open("trainer") and Plain(UnitName("npc"), "string") == npc.name
-			and not RUN.ServiceListed(S.Name(recipe)) then
-			RUN.recipeMiss = RUN.recipeMiss or {}
-			RUN.recipeMiss[recipe.spell] = RUN.recipeMiss[recipe.spell] or {}
-			if not RUN.recipeMiss[recipe.spell][npc.name] then
-				RUN.recipeMiss[recipe.spell][npc.name] = true
-				Chat(("%s does not teach %s - on to the next trainer."):format(npc.name, S.Name(recipe)))
-				return StepAction(run)
-			end
-		end
-		-- the vendor we were sent to, open, without the pattern: a limited stock sold out (Tunkk: one Raptor Hide Harness,
-		-- back after a while - Wowhead's comments, the user's screenshot 2026-12-03). Not that vendor again this session:
-		-- the next one, else the AH, and the line says why.
-		if npc and role == "Vendor" and Open("merchant") and recipe.recipeItem and not MerchantIndex(recipe.recipeItem)
-			and Plain(UnitName("npc"), "string") == npc.name then
-			RUN.recipeMiss = RUN.recipeMiss or {}
-			RUN.recipeMiss[recipe.spell] = RUN.recipeMiss[recipe.spell] or {}
-			if not RUN.recipeMiss[recipe.spell][npc.name] then
-				RUN.recipeMiss[recipe.spell][npc.name] = true
-				RUN.soldOut = { name = npc.name, item = recipe.recipeItem }
-				-- the route priced this vendor: price it again without it (the pattern may cost far more on the AH, or
-				-- another recipe is better now) - the same replan as an option change, on the next frame
-				if npc.id then
-					PL.soldOut[recipe.spell] = PL.soldOut[recipe.spell] or {}
-					PL.soldOut[recipe.spell][npc.id] = true
-					local why = ("%s has no %s now"):format(npc.name, ItemName(recipe.recipeItem))
-					C_Timer.After(0, Guard(function() RUN.OptionChanged(why) end))
-					return { kind = "wait", text = ("%s has no %s now - working out the route again"):format(npc.name, ItemName(recipe.recipeItem)) }
-				end
-				return StepAction(run)
-			end
-		end
-		if opt and opt.kind == "ah" and recipe.recipeItem then
-			local id = recipe.recipeItem
-			local none = RUN.soldOut and RUN.soldOut.item == id and (" - %s has none now"):format(RUN.soldOut.name) or ""
-			-- in your bags: use it (a secure /use: learning from an item is a protected action)
-			if C_Item and C_Item.GetItemCount and (ns.Plain(C_Item.GetItemCount(id), "number") or 0) > 0 then
-				return { kind = "use", item = id, text = "Learn " .. ItemName(id) }
-			end
-			if PL.InMail(id) > 0 then
-				return { kind = "wait", text = "Get your mail: " .. ItemName(id), npc = Mailbox(), role = "Mailbox", at = "Mailbox", doing = "Get your mail" }
-			end
-			if Open("ah") then return AHItem(id, 1, "Buy") end
-			local go = GoTo(Auctioneer(), "Auction House", "Buy " .. ItemName(id), id)
-			if go then go.text = go.text .. none return go end
-			return { kind = "wait", text = "Buy " .. ItemName(id) .. " on the Auction House" .. none, at = "Auction House" }
-		end
-		if opt and opt.kind == "ah" then return { kind = "wait", text = "Buy the recipe on the Auction House", at = "Auction House" } end
-		if npc then
-			if role == "Trainer" and Open("trainer") then
-				local index = TrainerIndex(S.Name(recipe))
-				if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = "Learn " .. S.Name(recipe) } end
-			end
-			if role == "Vendor" and Open("merchant") and recipe.recipeItem then
-				local index = MerchantIndex(recipe.recipeItem)
-				if index then return { kind = "merchant", index = index, count = 1, item = recipe.recipeItem, doing = "Buy " .. ItemName(recipe.recipeItem), text = "Buy " .. ItemName(recipe.recipeItem) } end
-			end
-			-- on the way: what for, with the recipe's own icon (the user 2026-12-02: "...")
-			local doing = role == "Vendor" and rid and ("Buy " .. ItemName(rid)) or ("Learn " .. S.Name(recipe))
-			if TargetName() == npc.name then return { kind = "talk", npc = npc, role = role, item = role == "Vendor" and rid or nil, doing = doing, text = "Talk to " .. npc.name } end
-			return { kind = "target", npc = npc, role = role, item = role == "Vendor" and rid or nil, doing = doing, text = "Target " .. npc.name }
-		end
-		return { kind = "wait", text = "Learn " .. S.Name(recipe) }
-	end
-	if RUN.buying and GetTime() - (RUN.buying.at or 0) > 10 then RUN.buying = nil end -- no answer: not stuck
-	if RUN.buying then return { kind = "wait", text = "Buying " .. ItemName(RUN.buying.item) .. "...", at = "Auction House" } end
-	-- reagents
-	local missing, crafts = Missing(run, st)
-	-- an intermediate the route makes (Light Leather from scraps): its materials first, then craft it
-	local info0 = P.LineInfo(run.line)
-	if #missing > 0 and st.make then
-		for _, m in ipairs(missing) do
-			local mk = st.make[m[1]]
-			-- an essence of the other size: use it (3 lesser combine, a greater splits) - no recipe, a secure /use
-			if mk and mk.convert then
-				local from = mk.convert
-				local per = 3
-				local isGreater = false
-				for _, pair in ipairs(R.ESSENCES) do if pair[2] == m[1] then isGreater = true end end
-				local needFrom = isGreater and m[2] * per or math.ceil(m[2] / per)
-				if PL.CarryCount(from) >= (isGreater and per or 1) then
-					return { kind = "use", item = from, text = (isGreater and "Use %s to combine 3 into %s" or "Use %s to split it into 3 %s"):format(ItemName(from), ItemName(m[1])) }
-				end
-				missing = { { from, needFrom - PL.Owned(from) > 0 and (needFrom - PL.Owned(from)) or needFrom } }
-				break
-			end
-			-- (a bar is smelted in Mining's Smelting window: mk.line, Route.lua's smelting makers)
-			local mline = mk and mk.line or run.line
-			local mr = mk and PL.StepRecipe(mline, { kind = "craft", spell = mk.spell })
-			if mr then
-				local makeN = math.max(1, math.ceil(m[2] / math.max(1, mr.count)))
-				local sub = {}
-				for _, rg in ipairs(mr.reagents) do
-					local need = rg[2] * makeN - PL.Owned(rg[1])
-					if need > 0 then sub[#sub + 1] = { rg[1], need } end
-				end
-				if #sub == 0 then
-					if Open("craft") and P.OpenLine() == mline then
-						return { kind = "craft", spell = mk.spell, count = makeN, text = ("Make %d %s"):format(makeN * math.max(1, mr.count), ItemName(m[1])) }
-					end
-					local openName = mline == R.SMELT_LINE and SmeltingName() or (info0 and info0.name)
-					return { kind = "open", spell = openName, text = "Open " .. (openName or "the profession") .. " to make " .. ItemName(m[1]) }
-				end
-				missing = sub
-				break
-			end
-		end
-	end
-	if #missing > 0 then
-		-- 0.99.411 (report 20261206-030015, "..."): with "Buy it all at the start" the step's own buy is the whole route's count of that item
-		-- in one purchase - the step asked for 1 Mageroyal, then "For the rest of the route" for 25 more
-		if PL.Options().buyAll ~= false and RUN.MissingAll then
-			local routeShort = {}
-			for _, r in ipairs(RUN.MissingAll(run)) do routeShort[r[1]] = r[2] end
-			local all = {}
-			for i, m in ipairs(missing) do all[i] = { m[1], math.max(m[2], routeShort[m[1]] or 0) } end
-			missing = all
-		end
-		-- what the open window can sell first: a vendor's items, then the AH's (an item a vendor sells for no more than
-		-- the AH's cheapest is never bought on the AH: plantest 2026-12-01, Coarse Thread 10c at a vendor, 15c on the AH)
-		if Open("merchant") then
-			for _, m in ipairs(missing) do
-				local index = MerchantIndex(m[1])
-				if index then return { kind = "merchant", index = index, item = m[1], count = m[2], text = ("Buy %d %s"):format(m[2], ItemName(m[1])) } end
-			end
-		end
-		local function AtVendor(id)
-			local item = R.Item(id)
-			local vendor = item and item.buy and item.buy > 0 and item.buy
-			if not vendor then return false end
-			local ladder = ns.AuctionScan and ns.AuctionScan.Ladder and ns.AuctionScan.Ladder(id)
-			local ah = ladder and ladder[1] or (S.AuctionPrice(id))
-			return not ah or ah >= vendor * R.AH_OVER_VENDOR
-		end
-		-- F buys commodities only (StartCommoditiesPurchase); an item that does not stack is one auction each, bought by
-		-- hand (plantest 2026-12-01: Fine Leather Gloves, 2312)
-		local function Commodity(id) return IsCommodity(id) end
-		if Open("ah") then
-			-- (an item dearer now than the scan said is not offered again until a new scan: RUN.TooDear)
-			local dear = RUN.dear or {}
-			local dearItem
-			for _, m in ipairs(missing) do
-				if dear[m[1]] then dearItem = dearItem or m[1]
-				elseif not AtVendor(m[1]) and Commodity(m[1]) then return { kind = "ahbuy", item = m[1], count = m[2], text = ("Buy %d %s"):format(m[2], ItemName(m[1])) } end
-			end
-			for _, m in ipairs(missing) do
-				if not AtVendor(m[1]) and not dear[m[1]] then return AHItem(m[1], m[2], "Buy") end
-			end
-			if dearItem then
-				local d = dear[dearItem]
-				-- (0.99.415: the item as the title with its icon, the line short - report 20261206-045058)
-				local text = d.plan > 0 and ("Dearer now: %s (scan %s)"):format(P.CoinShort(d.live), P.CoinShort(d.plan))
-					or "No scan price: buy it by hand"
-				return { kind = "wait", doing = ItemName(dearItem), item = dearItem, text = text, at = "Auction House" }
-			end
-		end
-		local m = missing[1]
-		local buyText = ("Buy %d %s"):format(m[2], ItemName(m[1]))
-		-- (a vendor window open that does not sell it: not that vendor again - review 2026-12-01, a Talk loop)
-		if AtVendor(m[1]) and not Open("merchant") then
-			local also = {}
-			for _, other in ipairs(missing) do if AtVendor(other[1]) then also[#also + 1] = other[1] end end
-			return GoTo(VendorFor(m[1], also), "Vendor", buyText, m[1])
-				or { kind = "wait", text = buyText .. ": no vendor known for it", missing = missing }
-		end
-		return GoTo(Auctioneer(), "Auction House", buyText, m[1])
-			or { kind = "wait", text = buyText, missing = missing, at = "Auction House" }
-	end
-	-- owned, but some of it is still in the mailbox (AH purchases come by mail): fetch it first
-	local r2 = PL.StepRecipe(run.line, st)
-	if r2 then
-		local inMail = {}
-		for _, rg in ipairs(r2.reagents) do
-			local need = rg[2] * (crafts or 1)
-			if PL.BagCount(rg[1]) < need and PL.InMail(rg[1]) > 0 then inMail[#inMail + 1] = ItemName(rg[1]) end
-		end
-		if #inMail > 0 then
-			local box = Mailbox()
-			return { kind = "wait", text = "Get your mail: " .. table.concat(inMail, ", "), npc = box, role = "Mailbox", at = "Mailbox", doing = "Get your mail" }
-		end
-		-- owned, but in the bank: the craft cannot use it (the user 2026-12-03: "..." - it
-		-- was in the bank; "keep an eye out for that and tell the user")
-		local inBank = {}
-		for _, rg in ipairs(r2.reagents) do
-			local need = rg[2] * (crafts or 1)
-			local carry = PL.CarryCount(rg[1])
-			local bank = PL.BagCount(rg[1]) - carry
-			if carry < need and bank > 0 then inBank[#inBank + 1] = ("%d %s"):format(math.min(bank, need - carry), ItemName(rg[1])) end
-		end
-		if #inBank > 0 then
-			local D = ns.MapFindData
-			local banker = D and D.KINDS and D.KINDS.banker and NearestNpc({ D.KINDS.banker })
-			-- (0.99.387, report 20261204-095442: "..." - it only said what to take.
-			-- With the bank open F takes it out: whole stacks until you carry enough, RUN.BankMoves)
-			local wants = {}
-			for _, rg in ipairs(r2.reagents) do
-				local short = rg[2] * (crafts or 1) - PL.CarryCount(rg[1])
-				if short > 0 and PL.BagCount(rg[1]) - PL.CarryCount(rg[1]) > 0 then wants[#wants + 1] = { rg[1], short } end
-			end
-			if BankFrame and BankFrame:IsShown() and #RUN.BankMoves(wants) > 0 then
-				return { kind = "bank", wants = wants, text = "Take out: " .. table.concat(inBank, ", "), at = "Bank", doing = "Get it from your bank" }
-			end
-			return { kind = "wait", text = "Take out of your bank: " .. table.concat(inBank, ", "), npc = banker, role = "Banker", at = "Bank", doing = "Get it from your bank" }
-		end
-	end
-	-- a tool the recipe asks for and you do not carry (0.99.391, Data/ProfessionTools.lua: a Blacksmith Hammer, an
-	-- Arclight Spanner, a rod ...): out of your bank, from a vendor that sells it, from the Auction House - before the
-	-- craft, which the game would only refuse
-	-- (the game's own word first: with the profession open and the recipe makeable it says so - then no errand, unless
-	-- a craft was just refused. A tool kept somewhere this file does not count must never hold the step up.)
-	local makeable = false
-	if Open("craft") and not RUN.craftStop and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
-		local ok, recipeInfo = pcall(C_TradeSkillUI.GetRecipeInfo, st.spell)
-		makeable = ok and type(recipeInfo) == "table" and Plain(recipeInfo.craftable, "boolean") == true and (Plain(recipeInfo.numAvailable, "number") or 0) > 0
-	end
-	for _, tool in ipairs(makeable and NO_TOOLS or RUN.MissingTools(st.spell)) do
-		local name = RUN.ToolName(tool.item)
-		for _, alt in ipairs(tool.alts) do
-			if PL.BagCount(alt) - PL.CarryCount(alt) > 0 then
-				local wants = { { alt, 1 } }
-				if BankFrame and BankFrame:IsShown() and #RUN.BankMoves(wants) > 0 then
-					return { kind = "bank", wants = wants, text = "Take out: " .. RUN.ToolName(alt), at = "Bank", doing = "Get it from your bank" }
-				end
-				local D = ns.MapFindData
-				local banker = D and D.KINDS and D.KINDS.banker and NearestNpc({ D.KINDS.banker })
-				return { kind = "wait", text = "Take out of your bank: " .. RUN.ToolName(alt), npc = banker, role = "Banker", at = "Bank", doing = "Get it from your bank" }
-			end
-		end
-		if Open("merchant") then
-			local index = MerchantIndex(tool.item)
-			if index then return { kind = "merchant", index = index, item = tool.item, count = 1, text = "Buy " .. name, doing = "A tool for " .. (st.name or "this recipe") } end
-		else
-			local vendor = VendorFor(tool.item, {})
-			local go = vendor and GoTo(vendor, "Vendor", "Buy " .. name, tool.item)
-			if go then
-				go.doing = "A tool for " .. (st.name or "this recipe")
-				return go
-			end
-		end
-		if S.AuctionPrice(tool.item) then
-			if Open("ah") then return AHItem(tool.item, 1, "Buy") end
-			local go = GoTo(Auctioneer(), "Auction House", "Buy " .. name, tool.item)
-			if go then return go end
-		end
-		return { kind = "wait", text = ("Needs %s: you carry none"):format(name) }
-	end
-	-- craft
-	local info = P.LineInfo(run.line)
-	if Open("craft") and P.OpenLine() == run.line then
-		local stopped = CraftStopAction(run, st, crafts)
-		if stopped then return stopped end
-		local station = PL.Station({ out = st.out })
-		-- more crafts than points left: a yellow recipe gives a point only now and then (the user 2026-12-03: "..."); the step ends when the skill reaches its end, whatever is still in the count
-		-- (0.99.387, the user's pick: the goal, not a count that jumps - "...", and about how many that takes.
-		-- F makes what you can of that; the step ends when the skill reaches its end, whatever is still in the count)
-		local prof = Prof(run)
-		local skill = math.max(prof and prof.skill or st.from, st.from)
-		local span = math.max(1, st.to - st.from)
-		local about = math.max(1, math.ceil((st.crafts or 1) * math.max(0, st.to - skill) / span - 1e-9))
-		local text = ("Craft to %d"):format(st.to) .. (about > 1 and ("  \194\183  about %d"):format(about) or "")
-		return { kind = "craft", spell = st.spell, count = crafts, about = about, text = text .. (station and (" at your " .. station) or "") }
-	end
-	return { kind = "open", spell = info and info.name, text = "Open " .. (info and info.name or "the profession") }
-end
-
-
--- Errands before a trip and for the whole route (the user 2026-12-01: "..."). The step's own action
--- (StepAction) comes last; before it:
---   1 a trainer window open: every recipe of the route it teaches now is learned (not only this step's)
---   2 the AH or a vendor open: what the whole rest of the route needs is bought there
---   3 the step sends you to another zone: first what can be done here - recipes of later steps from a trainer here
---     (skill allowing), the rest of the route's materials at the AH or a trade vendor here
-local function Here() return Plain(GetRealZoneText and GetRealZoneText(), "string") end
-
-local function VendorCheaper(id)
-	local item = R.Item(id)
-	local vendor = item and item.buy and item.buy > 0 and item.buy
-	if not vendor then return false end
-	local ladder = ns.AuctionScan and ns.AuctionScan.Ladder and ns.AuctionScan.Ladder(id)
-	local ah = ladder and ladder[1] or (S.AuctionPrice(id))
-	return not ah or ah >= vendor * R.AH_OVER_VENDOR
-end
-local function Stacks(id)
-	-- (0.99.415: the game's own word first - IsCommodity; a recipe can be a commodity)
-	local A = C_AuctionHouse
-	local ok, status = false, nil
-	if A and A.GetItemCommodityStatus then ok, status = pcall(A.GetItemCommodityStatus, id) end
-	status = ok and Plain(status, "number") or 0
-	if status == 2 then return true elseif status == 1 then return false end
-	local item = R.Item(id)
-	if item then return (item.stack or 1) > 1 end
-	-- an item outside our recipe data (an unlock quest's Giant Egg): the game's stack size
-	local n = C_Item and C_Item.GetItemMaxStackSizeByID and Plain(C_Item.GetItemMaxStackSizeByID(id), "number")
-	return (n or 1) > 1
-end
-
--- The later step an item is bought for, when the step under way does not use it (the user 2026-12-03: "..." - 5 Thick Armor Kit at 66, for a Forever pattern at 185): nil when it is for now.
-local function BoughtFor(run, id)
-	if not (run and id) then return nil end
-	local cur = run.cur or 1
-	for i = cur, #run.steps do
-		local st = run.steps[i]
-		local r = st.kind == "craft" and PL.StepRecipe(run.line, st)
-		if r then
-			for _, rg in ipairs(r.reagents) do
-				if rg[1] == id then return i > cur and st or nil end
-			end
-		end
-	end
-	return nil
-end
-
--- What the rest of the route still needs bought: { { item, count }, ... } (this step's points left, every later step
--- whole; intermediates the route makes are left out - their materials come with their step).
--- What the rest of the route uses of each item, and the items in route order (before what you own is taken off).
-local function RouteNeed(run)
-	-- 0.99.417 (the user 2026-12-06 after Alchemy 1-275: "..."):
-	--   * what an earlier step of the route makes is used by the later ones, not bought (Fire Oil: 130 bought while the
-	--     route made 60 of its own for Elixir of Fire Power);
-	--   * the later steps' cushions are pooled per item - one cushion over the sum of their variances, not one per step
-	--     added up (the steps' bad luck does not all fall at once); the step you are on keeps its own (Missing).
-	local need, order, var, mean, produced = {}, {}, {}, {}, {}
-	local cur = run.cur or 1
-	for i = cur, #run.steps do
-		local st = run.steps[i]
-		if st.kind == "craft" then
-			local r = PL.StepRecipe(run.line, st)
-			local crafts = st.crafts or 0
-			if i == cur then crafts = select(4, Missing(run, st)) or crafts end
-			if r then
-				for _, rg in ipairs(r.reagents) do
-					local id = rg[1]
-					if not (st.make and st.make[id]) then
-						local units = rg[2] * crafts
-						local own = math.min(units, produced[id] or 0)
-						if own > 0 then produced[id] = produced[id] - own units = units - own end
-						if not need[id] then order[#order + 1] = id end
-						need[id] = (need[id] or 0) + units
-						if i ~= cur and units > 0 then
-							var[id] = (var[id] or 0) + rg[2] * rg[2] * (st.var or 0)
-							mean[id] = (mean[id] or 0) + units
-						end
-					end
-				end
-				if r.out then produced[r.out] = (produced[r.out] or 0) + crafts * math.max(1, r.count or 1) end
-			end
-		end
-	end
-	for id, v in pairs(var) do
-		local cushion = math.min(RUN.CUSHION_LATER_Z * math.sqrt(v), RUN.CUSHION_CAP * (mean[id] or 0))
-		need[id] = need[id] + math.ceil(cushion - 1e-9)
-	end
-	-- the items of unlock quests not done yet (Artisan Cooking: Clamlette Surprise), bought with the rest
-	for i = run.cur or 1, #run.steps do
-		local st = run.steps[i]
-		local uq = st.kind == "train" and UnlockQuest(run.line, st.at)
-		if uq and not QuestDone(uq) then
-			for _, n in ipairs(uq.need) do
-				if not need[n.id] then order[#order + 1] = n.id end
-				need[n.id] = (need[n.id] or 0) + n.n
-			end
-		end
-	end
-	return need, order
-end
-local function MissingAll(run)
-	local need, order = RouteNeed(run)
-	local out = {}
-	-- (with "Use your alts' items": what your alts hold is left to the mail - the plan says what to send; what never
-	-- arrives is bought when its step comes, Missing)
-	local alts = PL.Options().owned ~= false and PL.Options().alts ~= false and PL.AltCount
-	for _, id in ipairs(order) do
-		local short = need[id] - PL.Owned(id) - (alts and alts(id) or 0)
-		if short > 0 then out[#out + 1] = { id, short } end
-	end
-	return out
-end
-RUN.MissingAll = MissingAll
-RUN.RouteNeed = RouteNeed
-
--- 0.99.411 (reports 20261206-030206 / 030243 at Thunder Bluff's mailbox: "..."): at
--- an open mailbox F takes what the rest of the route still needs in your bags - every letter, any page, any of its
--- attachments - one attachment at a time, each after the game answered the last (MAIL_INBOX_UPDATE), and stops when it
--- has enough, the mailbox closes or the bags are full. Never a letter with a C.O.D. (it costs). TakeInboxItem: an
--- ordinary call, no hardware event needed.
--- The items and counts to take: { [item] = count } or nil when the mail holds none of what is needed.
-local function MailWants(run)
-	local need = RouteNeed(run)
-	local want, any = {}, false
-	for id, n in pairs(need) do
-		local w = n - PL.BagCount(id)
-		if w > 0 and PL.MailCount(id) > 0 then want[id] = w any = true end
-	end
-	-- (0.99.414, report 20261206-044558 in Undercity: "..." - the step was a recipe bought on
-	-- the AH, Recipe: Troll's Blood Elixir: the recipes the route still has to learn, one of each, are taken too)
-	for i = run.cur or 1, #run.steps do
-		local st = run.steps[i]
-		local recipe = st.kind == "craft" and P.Recipe(st.spell)
-		local rid = recipe and not PL.KnownRecipe(recipe) and recipe.recipeItem
-		if rid and not want[rid] and PL.BagCount(rid) < 1 and PL.MailCount(rid) > 0 then want[rid] = 1 any = true end
-	end
-	return any and want or nil
-end
-local function MailOpen()
-	local f = _G.InboxFrame
-	return f and f.IsVisible and f:IsVisible() and true or false
-end
-local function FreeSlots()
-	local free = 0
-	local api = C_Container
-	for bag = 0, 4 do
-		local n = api and api.GetContainerNumFreeSlots and Plain((api.GetContainerNumFreeSlots(bag)), "number")
-		free = free + (n or 0)
-	end
-	return free
-end
-local mailTake -- { want = { [item] = count }, at = when the last take went out }
-RUN.MAIL_STEP, RUN.MAIL_WAIT = 0.2, 2
-local function TakeNext()
-	local t = mailTake
-	if not t then return end
-	if not MailOpen() or InCombat() then mailTake = nil RUN.Update() return end
-	local n = Plain(GetInboxNumItems and GetInboxNumItems(), "number") or 0
-	for i = 1, n do
-		local _, _, _, _, _, cod, _, items = GetInboxHeaderInfo(i)
-		cod, items = Plain(cod, "number") or 0, Plain(items)
-		if items and items ~= 0 and cod == 0 then
-			for a = 1, (tonumber(ATTACHMENTS_MAX_RECEIVE) or 16) do
-				local _, itemID, _, count = GetInboxItem(i, a)
-				itemID, count = Plain(itemID, "number"), Plain(count, "number") or 1
-				if itemID and (t.want[itemID] or 0) > 0 then
-					if FreeSlots() <= 0 then
-						Chat("your bags are full - make room and press " .. KEY .. " again.")
-						mailTake = nil
-						RUN.Update()
-						return
-					end
-					t.want[itemID] = t.want[itemID] - count
-					t.at = GetTime()
-					pcall(TakeInboxItem, i, a)
-					-- the next one after the game's answer (MailInbox), or MAIL_WAIT at most
-					C_Timer.After(RUN.MAIL_WAIT, Guard(function() if mailTake == t and GetTime() - t.at >= RUN.MAIL_WAIT - 0.01 then TakeNext() end end))
-					return
-				end
-			end
-		end
-	end
-	mailTake = nil -- nothing more to take
-	RUN.Update()
-end
-RUN.TakeNext = TakeNext
-function RUN.MailInbox()
-	local t = mailTake
-	if t and t.at then C_Timer.After(RUN.MAIL_STEP, Guard(function() if mailTake == t then TakeNext() end end)) end
-end
-function RUN.TakingMail() return mailTake ~= nil end
--- (docs/harness/planner.lua: the take loop without a route)
-function RUN.TakeMailForTest(want) mailTake = { want = want } TakeNext() end
-
--- Recipes of later steps not known yet: { recipe, how } in route order.
-local function LaterRecipes(run)
-	local out, seen = {}, {}
-	for i = run.cur or 1, #run.steps do
-		local st = run.steps[i]
-		local recipe = st.kind == "craft" and P.Recipe(st.spell)
-		if recipe and not seen[recipe] and not PL.KnownRecipe(recipe) then
-			seen[recipe] = true
-			out[#out + 1] = { recipe = recipe, how = PL.LearnOption(recipe) }
-		end
-	end
-	return out
-end
-
 -- The buy page F opened is on screen with its count: F presses Blizzard's own Buy, then the dialog's Buy Now
 -- (the user 2026-12-01: "..."). The same buttons and code as a mouse click, which bought in game
--- (SpookieProbe ahbuy trace 23:24). Asked first in NextAction, so it holds for every AH buy: the step's own
--- materials and the rest of the route's (23:48: "For the rest of the route" re-opened the page on every F).
-local function PageAction()
+-- (SpookieProbe ahbuy trace 23:24). Asked before the list's next line (ACT.shop), so F finishes a buy it opened.
+function RUN.PageAction(lines)
 	local o = RUN.opened
+	local asked = false
+	for _, line in ipairs(lines) do if o and line.id == o.item then asked = true end end
+	if not asked then return nil end
 	local ahf = AuctionHouseFrame
 	local page = ahf and ahf.CommoditiesBuyFrame
 	local disp = type(page) == "table" and page.IsShown and page:IsShown() and page.BuyDisplay
@@ -1220,27 +735,38 @@ local function FlightAction(a)
 	return { kind = "talk", npc = a.npc, role = a.role, text = "Talk to the flight master" }
 end
 
-local function BuyFrom(list, label)
-	if Open("merchant") then
-		for _, m in ipairs(list) do
-			local index = MerchantIndex(m[1])
-			if index then return { kind = "merchant", index = index, item = m[1], count = m[2], text = ("Buy %d %s"):format(m[2], ItemName(m[1])), doing = label } end
-		end
-	end
-	if Open("ah") then
-		for _, m in ipairs(list) do
-			if not VendorCheaper(m[1]) and Stacks(m[1]) then return { kind = "ahbuy", item = m[1], count = m[2], text = ("Buy %d %s"):format(m[2], ItemName(m[1])), doing = label } end
-		end
-		for _, m in ipairs(list) do
-			if not VendorCheaper(m[1]) then return AHItem(m[1], m[2], "Buy") end
-		end
-	end
-	return nil
+--------------------------------------------------------------------------------
+-- The facts (PlannerDecide.lua): counts, skill, recipes, room. No window is among them.
+--------------------------------------------------------------------------------
+
+local function Here() return Plain(GetRealZoneText and GetRealZoneText(), "string") end
+local function MailOpen()
+	local f = _G.InboxFrame
+	return f and f.IsVisible and f:IsVisible() and true or false
 end
 
--- an action that buys an item (BoughtFor names the later step it is for)
-local BUYS = { ahconfirm = true, ahbuy = true, ahclick = true, ahbid = true, ahsearch = true, merchant = true }
-local BUSY = { ahconfirm = true, ahbuy = true, ahopen = true, ahclick = true, ahbid = true, ahsearch = true, train = true, merchant = true, craft = true, use = true }
+-- Units on their way from the mail or a vendor into the bags: for a moment they are in neither (RUN.Expect), and the
+-- errand waits for the bags' answer, SETTLE_MAX seconds at most.
+RUN.SETTLE_MAX = 3
+local settle, settleAt
+function RUN.Expect(id, goal)
+	settle = settle or {}
+	settle[id] = math.max(settle[id] or 0, goal)
+	settleAt = GetTime()
+	C_Timer.After(RUN.SETTLE_MAX + 0.1, Guard(function() if settle then RUN.Update() end end))
+end
+-- whether units of it are: they are not offered for sale again meanwhile
+local function Expecting(id) return settle and settle[id] and GetTime() - settleAt < RUN.SETTLE_MAX and PL.CarryCount(id) < settle[id] or false end
+local function Settling()
+	if RUN.learning and GetTime() - RUN.learning < 1.5 then return true end
+	if not settle then return false end
+	if GetTime() - settleAt < RUN.SETTLE_MAX then
+		for id, goal in pairs(settle) do if PL.CarryCount(id) < goal then return true end end
+	end
+	settle = nil
+	return false
+end
+
 -- The scan the route starts with (Planner.lua PL.Start: prices older than PL.FRESH; the user 2026-12-05, report 015024:
 -- "..."): to the auctioneer, F scans, the route is worked out again when the scan is saved
 -- (RUN.ScanDone). The game's 15 minutes still running (a scan whose save failed, report 015226): not held up - the
@@ -1256,129 +782,682 @@ local function ScanAction(run)
 	end
 	if (Sc.Cooldown and Sc.Cooldown() or 0) > 0 then return nil end
 	if Open("ah") then return { kind = "scan", text = "Scan the Auction House", doing = "Scan the Auction House", at = "Auction House" } end
-	local go = GoTo(Auctioneer(), "Auction House", "Scan the Auction House")
+	local go = GoTo(RUN.Place("auction", Auctioneer), "Auction House", "Scan the Auction House")
 	if go then return go end
 	return { kind = "wait", text = "Scan the Auction House", doing = "Scan the Auction House", at = "Auction House" }
 end
 RUN.ScanAction = ScanAction
 
+-- What an unlock quest, or the book a rank is read from, needs ({ { item, count } }; nil: a trainer's rank).
+function RUN.QuestNeed(line, st)
+	if st.kind ~= "train" then return nil end
+	local uq = UnlockQuest(line, (st.cap or st.at + 75) - 75)
+	if uq then
+		if QuestDone(uq) then return nil end
+		local out = {}
+		for _, n in ipairs(uq.need) do out[#out + 1] = { n.id, n.n } end
+		return out
+	end
+	local _, book = SpecialRank(line, st.name)
+	if book and (S.AuctionPrice(book) or SellerKnown(book)) then return { { book, 1 } } end
+	return nil
+end
+
+local function ItemStack(id)
+	local item = R.Item(id)
+	return item and item.stack or C_Item and C_Item.GetItemMaxStackSizeByID and Plain(C_Item.GetItemMaxStackSizeByID(id), "number") or 1
+end
+
+local facts, cache, loose = {}, {}, nil
+-- facts[name](item): asked once per decision
+local function Fact(name, get)
+	cache[name] = {}
+	facts[name] = function(id)
+		local c = cache[name]
+		local v = c[id]
+		if v == nil then v = get(id) c[id] = v end
+		return v
+	end
+end
+Fact("bag", function(id) return PL.CarryCount(id) end)
+Fact("bank", function(id) return math.max(0, PL.BagCount(id) - facts.bag(id)) end)
+Fact("mail", function(id) return PL.MailCount(id) end)
+Fact("coming", function(id) return PL.PendingCount(id) end)
+Fact("alt", function(id) return PL.Options().altsMail and PL.AltCount(id) or 0 end)
+Fact("listed", function(id) return RUN.PlanUnit(id, 1) ~= nil end)
+Fact("unit", function(id) return (RUN.PlanUnit(id, 1)) or (R.Item(id) or {}).buy end)
+-- room in the stacks already there, every item read once
+Fact("part", function(id)
+	if not loose then
+		loose = {}
+		ns.Bags.Each(function(_, _, info)
+			local item, n = Plain(info.itemID, "number"), Plain(info.stackCount, "number")
+			if item and n then loose[item] = loose[item] or {} table.insert(loose[item], n) end
+		end)
+	end
+	local room, stack = 0, ItemStack(id)
+	for _, n in ipairs(loose[id] or {}) do room = room + math.max(0, stack - n) end
+	return room
+end)
+-- the empty slots only it may take: a bag of its kind (herbs, engineering ...), the reagent bag
+Fact("bagFor", function(id)
+	local n = 0
+	local family = C_Item and C_Item.GetItemFamily and Plain(ns.Call(C_Item.GetItemFamily, id), "number") or 0
+	for bag = 1, ns.Bags.REAGENT do
+		local free, kind = ns.Bags.Free(bag)
+		if bag == ns.Bags.REAGENT then
+			if free > 0 and C_Item and C_Item.GetItemInfo and Plain((select(17, C_Item.GetItemInfo(id))), "boolean") then n = n + free end
+		elseif kind ~= 0 and family ~= 0 and free > 0 and bit.band(family, kind) ~= 0 then n = n + free end
+	end
+	return n
+end)
+Fact("known", function(spell) return PL.KnownRecipe(P.Recipe(spell)) end)
+Fact("cheaperThere", function(id)
+	-- (the vendor's price against what the plan pays at the Auction House - the plan's price, which does not move)
+	local item = R.Item(id)
+	local vendor = item and item.buy and item.buy > 0 and item.buy
+	local ah = RUN.PlanUnit(id, 1)
+	return vendor and (not ah or ah >= vendor * R.AH_OVER_VENDOR) or false
+end)
+-- bought at a vendor: one is known, and (any: whatever the price) it costs no more there
+function facts.vendorSells(id, any) return (any or facts.cheaperThere(id) or not facts.listed(id)) and SellerKnown(id) or false end
+function facts.tools(spell) return RUN.MissingTools(spell, facts.bag) end
+-- a tool nobody sells (an enchanter's rods): the recipe of this line that makes it, learned from a trainer or with the
+-- profession, your skill allowing
+local toolMakers = {}
+function facts.maker(tool, skill)
+	local run = Run()
+	if not run or SellerKnown(tool.item) or RUN.PlanUnit(tool.item, 1) then return nil end
+	local key = run.line .. ":" .. tool.item
+	if toolMakers[key] == nil then
+		toolMakers[key] = false
+		for _, id in ipairs(tool.alts) do
+			for _, r in ipairs(not toolMakers[key] and R.Recipes(run.line) or {}) do
+				local basic = false
+				for _, s in ipairs(r.sources) do if s == "B" or s:find("^T") then basic = true end end
+				if r.out == id and basic then toolMakers[key] = r end
+			end
+		end
+	end
+	local r = toolMakers[key]
+	return r and facts.req(r) <= math.max(1, skill or facts.skill) and r or nil
+end
+function facts.req(r) local recipe = P.Recipe(r.spell) return recipe and S.Required(recipe) or r.req end
+function facts.gone(id)
+	local g = RUN.gone and RUN.gone[id]
+	return g ~= nil and g.units <= 0
+end
+function facts.parcels()
+	if not cache.parcels then cache.parcels = PL.Parcels() end
+	return cache.parcels
+end
+-- how a step's recipe is learned: as the route priced it, else (an older route) its best source
+function facts.how(st)
+	local recipe = P.Recipe(st.spell)
+	if st.how and st.how ~= "known" and st.how ~= "own" then return st.how end
+	local how = recipe and PL.LearnOption(recipe, RUN.recipeMiss and RUN.recipeMiss[recipe.spell])
+	return how and how.kind or nil
+end
+local function ReadFacts(run)
+	for _, c in pairs(cache) do if type(c) == "table" then wipe(c) end end
+	cache.parcels, loose = nil, nil
+	local prof = Prof(run)
+	facts.skill, facts.level = prof and prof.skill or 0, P.Level()
+	facts.free = ns.Bags.FreeTotal({ reagent = false })
+	facts.full = PL.NeedsSlot(run.line)
+	facts.settling = Settling()
+	facts.scan = ScanAction(run) ~= nil
+	facts.quest = function(st) return RUN.QuestNeed(run.line, st) end
+	return facts
+end
+RUN.Facts = function(run) return ReadFacts(run or Run()) end -- (the harness)
+
+local errand, errandFor -- the errand now (PlannerDecide.lua), and the steps it was worked out for
+function RUN.Errand() return errand end
+function RUN.ErrandKey() return E.Key(errand) end -- (SpookieProbe's profession log)
+local function Think(run)
+	RUN.perf.thinks = RUN.perf.thinks + 1
+	if run.v ~= E.VERSION then E.Upgrade(run, P.Ranks(run.line)) end
+	run.unit = run.unit or PL.UnitPrices(run.line, run.steps)
+	if errandFor ~= run.steps then errand, errandFor = nil, run.steps end -- (another route)
+	local before = E.Key(errand)
+	errand = E.Decide(run, ReadFacts(run), errand)
+	local key = E.Key(errand)
+	if key ~= before then
+		RUN.placed, RUN.craftStop, RUN.search = nil, nil, RUN.search and RUN.search.pending and RUN.search or nil
+		if errand.kind == "mail" and errand.visits > 1 and RUN.visitsSaid ~= run.flow then
+			RUN.visitsSaid = run.flow
+			Chat(("%d free bag slots: this round needs about %d visits to the mailbox. More room, fewer visits."):format(facts.free, errand.visits))
+		end
+	end
+	return errand
+end
+
+-- The place of the errand, chosen when it starts and kept until it is over. kind: what is looked for; make() finds it;
+-- still(npc) (nil: yes) says whether the kept one still serves.
+function RUN.Place(kind, make, still)
+	local p = RUN.placed
+	if p and p.kind == kind and (not still or still(p.npc)) then return p.npc end
+	local npc = make()
+	RUN.placed = npc and { kind = kind, npc = npc } or nil
+	return npc
+end
+
+--------------------------------------------------------------------------------
+-- What the key does about the errand now. Only here a window, a target or a place is looked at; every function answers
+-- about the errand it was handed.
+--------------------------------------------------------------------------------
+
+local function Names(list, most)
+	local parts = {}
+	for i, x in ipairs(list) do
+		if i > (most or 3) then parts[#parts + 1] = ("%d more"):format(#list - i + 1) break end
+		parts[#parts + 1] = ("%d %s"):format(x[2], RUN.ToolName(x[1]))
+	end
+	return table.concat(parts, ", ")
+end
+
+-- Everyone of your side who teaches a recipe or a rank, nearest first.
+local function TeachersOf(lesson)
+	if lesson.rank then
+		for _, rank in ipairs(P.Ranks(lesson.line)) do if rank.name == lesson.rank then return S.NearestTrainers(rank.set or 0) end end
+		return {}
+	end
+	local out = {}
+	for _, source in ipairs(lesson.recipe.sources or {}) do
+		if source.kind == "trainer" then for _, npc in ipairs(S.NearestTrainers(source.set)) do out[#out + 1] = npc end end
+	end
+	return out
+end
+-- The trainer for a visit: in the zone that teaches all of it (yours first, then the route's), the one who teaches most of
+-- it, then the nearest (2026-12-15: sent to one trainer for a recipe and to the one beside him for the next).
+local function TrainerFor(lessons, zone)
+	local teaches, list, byZone = {}, {}, {}
+	for _, lesson in ipairs(lessons) do
+		local zones = {}
+		for _, npc in ipairs(TeachersOf(lesson)) do
+			if not (RUN.recipeMiss and RUN.recipeMiss[lesson.key] and RUN.recipeMiss[lesson.key][npc.name]) then
+				if not teaches[npc.id] then teaches[npc.id] = 0 list[#list + 1] = npc end
+				teaches[npc.id] = teaches[npc.id] + 1
+				if npc.zone and not zones[npc.zone] then zones[npc.zone] = true byZone[npc.zone] = (byZone[npc.zone] or 0) + 1 end
+			end
+		end
+	end
+	if not list[1] then return nil end
+	local here = Here()
+	local want = (byZone[here or ""] == #lessons and here) or (zone and byZone[zone] and zone) or (byZone[here or ""] and here) or list[1].zone
+	local best
+	for i, npc in ipairs(list) do
+		if npc.zone == want and (not best or teaches[npc.id] > teaches[list[best].id]) then best = i end
+	end
+	return best and list[best] or list[1]
+end
+
+local function Known(spell) return PL.KnownRecipe(P.Recipe(spell)) end
+
+-- Where the errand after this one is done, as far as the route says: the trainer of the step you are on, else its anvil.
+local function StationKind(spell, out)
+	local needs, stands = PL.Needs(spell, out)
+	return stands and (needs == "Anvil" and "anvil" or needs == "Forge" and "forge") or nil, needs, stands
+end
+local function Onward(run)
+	local st = Step(run)
+	if not st then return nil end
+	if st.kind == "train" then return TrainerFor({ { rank = st.name, line = run.line, key = st.name } }, st.place) end
+	local recipe = P.Recipe(st.spell)
+	if recipe and not Known(st.spell) and facts.how(st) == "trainer" then return TrainerFor({ { recipe = recipe, key = st.spell } }, st.place) end
+	local kind = StationKind(st.spell, st.out)
+	return kind and NearestOf(PlacesOf(kind)) or nil
+end
+
+local ACT = {}
+
+function ACT.done() return { kind = "done", text = "Route done" } end
+function ACT.scan(run) return ScanAction(run) or { kind = "wait", text = "Scan the Auction House", at = "Auction House" } end
+
+-- Two main professions and the route's is neither (the user 2026-12-19). Never F's: it cannot be undone, so the player
+-- does it in Blizzard's own window; SKILL_LINES_CHANGED then brings the next errand.
+function ACT.unlearn()
+	return { kind = "wait", role = "Professions", at = "Professions", doing = "Unlearn a profession", text = "You have two. Unlearn one in your Professions window" }
+end
+
+function ACT.shop(_, e)
+	local n = #e.lines
+	local first = e.lines[1]
+	local doing = n == 1 and ("Buy %d %s"):format(first.n, RUN.ToolName(first.id)) or ("Buy %d things"):format(n)
+	if Open("ah") then
+		local page = RUN.PageAction(e.lines)
+		if page then return page end
+		local held
+		for _, line in ipairs(e.lines) do
+			local a = AHItem(line.id, line.n, "Buy", line.pattern)
+			if a.kind ~= "wait" or a.pending then return a end
+			held = held or a
+		end
+		return held
+	end
+	return GoTo(RUN.Place("auction", Auctioneer), "Auction House", doing, n == 1 and first.id or nil)
+		or { kind = "wait", text = doing, doing = doing, missing = { { first.id, first.n } }, at = "Auction House" }
+end
+
+-- 0.99.411 (reports 20261206-030206 / 030243 at Thunder Bluff's mailbox: "..."): at an open mailbox F takes the errand's items. The same
+-- items and counts are named before the mailbox opens as are taken in it (the user 2026-12-16).
+function ACT.mail(run, e)
+	local box = RUN.Place("mailbox", function() return Mailbox(Onward(run)) end)
+	-- (the visit's number only: the round's total is an estimate that moves as the bags fill and empty - "4 of 8" then "5 of
+	-- 11" would be the jumping the user hates; the estimate is said once a round in chat, "...")
+	local doing = e.visit and e.visit > 1 and ("Get your mail (visit %d)"):format(e.visit) or "Get your mail"
+	local a = { kind = "wait", role = "Mailbox", at = "Mailbox", npc = box, doing = doing, take = e.take, text = (RUN.TakingMail() and "Taking: " or "Take: ") .. Names(e.take) }
+	if MailOpen() then
+		local there = false
+		for _, x in ipairs(e.take) do if facts.mail(x[1]) > 0 then there = true end end
+		if there or RUN.TakingMail() then a.kind = "mail" else a.text = "On its way: " .. Names(e.take) end
+	end
+	return a
+end
+
+local function Banker() return NearestOf(PlacesOf("banker")) end
+function ACT.bank(_, e)
+	local text = "Take out: " .. Names(e.take)
+	if BankFrame and BankFrame:IsShown() and #RUN.BankMoves(e.take) > 0 then
+		return { kind = "bank", wants = e.take, text = text, at = "Bank", doing = "Get it from your bank" }
+	end
+	return { kind = "wait", text = text, npc = RUN.Place("banker", Banker), role = "Banker", at = "Bank", doing = "Get it from your bank" }
+end
+
+-- What is easiest to clear: grey items, and what the route made and no step uses again.
+function RUN.Clear(run)
+	local greys, list, used = 0, {}, {}
+	ns.Bags.Each(function(_, _, info) if Plain(info.quality, "number") == 0 and Plain(info.hasNoValue, "boolean") ~= true then greys = greys + 1 end end)
+	for i = run.cur or 1, #run.steps do
+		local st = run.steps[i]
+		local r = PL.StepRecipe(run.line, st)
+		for _, rg in ipairs(r and r.reagents or {}) do used[rg[1]] = true end
+		if r and st.make then for _, m in pairs(st.make) do local mr = E.Recipe(m.line or run.line, m.spell or 0) for _, rg in ipairs(mr and mr.reagents or {}) do used[rg[1]] = true end end end
+	end
+	local seen = {}
+	for i = math.min(run.cur or 1, #run.steps), 1, -1 do
+		local out = run.steps[i].out
+		if out and not used[out] and not seen[out] and facts.bag(out) > 0 then seen[out] = true list[#list + 1] = { out, facts.bag(out) } end
+	end
+	return greys, list
+end
+function ACT.room(run, e)
+	local doing = ("Free %d bag slot%s"):format(e.slots, e.slots == 1 and "" or "s")
+	local greys, list = RUN.Clear(run)
+	local parts = {}
+	if greys > 0 then parts[1] = ("%d grey item%s"):format(greys, greys == 1 and "" or "s") end
+	if #list > 0 then parts[#parts + 1] = Names(list, 2) end
+	local ah = PL.Options().sell == "ah"
+	local what = #parts > 0 and (ah and #list > 0 and "Bank, post or sell: " or "Sell: ") .. table.concat(parts, ", ") or "Nothing of the route to clear: make room yourself"
+	local npc = #parts > 0 and RUN.Place("room", function() return NearestOf(PlacesOf("repair")) end) or nil
+	return { kind = "wait", role = npc and "Vendor" or nil, npc = npc, doing = doing, clear = list, greys = greys, slots = e.slots, text = what }
+end
+
+function ACT.level(_, e) return { kind = "wait", text = ("Reach level %d to train %s"):format(e.level, e.name or "the next rank") } end
+
+-- 0.99.414 (report 20261206-042837 at Kray: "...") and 0.99.411
+-- (20261206-030912: a rank): the trainer we were sent to, his window open, without it in his list at all - not him again
+-- this session, the next one who teaches it.
+local function NotHis(lesson, name)
+	RUN.recipeMiss = RUN.recipeMiss or {}
+	RUN.recipeMiss[lesson.key] = RUN.recipeMiss[lesson.key] or {}
+	if RUN.recipeMiss[lesson.key][name] then return end
+	RUN.recipeMiss[lesson.key][name] = true
+	Chat(("%s does not teach %s - on to the next trainer."):format(name, lesson.name))
+end
+function ACT.train(run, e)
+	local info = P.LineInfo(run.line)
+	local lessons = {}
+	if e.rank then
+		local uq = UnlockQuest(run.line, (e.rank.cap or e.rank.at + 75) - 75)
+		if uq and not QuestDone(uq) then return QuestAction(uq) end
+		local npc, book = SpecialRank(run.line, e.rank.name)
+		if book then
+			if facts.bag(book) > 0 then return { kind = "use", item = book, doing = "Read " .. ItemName(book), text = "Read " .. ItemName(book) } end
+			return { kind = "wait", doing = "Train " .. e.rank.name, text = "Buy " .. ItemName(book) .. " (a vendor or the Auction House)" }
+		end
+		if npc then
+			local index = Open("trainer") and TrainerIndex(e.rank.name, info and info.name or "")
+			if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = "Train " .. e.rank.name } end
+			return GoTo(npc, "Trainer", "Train " .. e.rank.name)
+		end
+		lessons[1] = { rank = e.rank.name, line = run.line, key = run.line .. ":" .. e.rank.name, name = e.rank.name }
+	end
+	for _, spell in ipairs(e.learn) do
+		local recipe = P.Recipe(spell)
+		if recipe and not Known(spell) then lessons[#lessons + 1] = { recipe = recipe, key = spell, name = S.Name(recipe) } end
+	end
+	-- (one nobody is left to ask for, and this step does without it: not on this visit)
+	for i = #lessons, 1, -1 do
+		local lesson = lessons[i]
+		if lesson.recipe and lessons[2] then
+			local someone = false
+			for _, t in ipairs(TeachersOf(lesson)) do if not (RUN.recipeMiss and RUN.recipeMiss[lesson.key] and RUN.recipeMiss[lesson.key][t.name]) then someone = true break end end
+			if not someone and E.DropLesson(run, lesson.key) then table.remove(lessons, i) end
+		end
+	end
+	if not lessons[1] then return { kind = "wait", text = "Learned" } end
+	local function Teaches(npc)
+		for _, lesson in ipairs(lessons) do
+			if not (RUN.recipeMiss and RUN.recipeMiss[lesson.key] and RUN.recipeMiss[lesson.key][npc.name]) then
+				for _, t in ipairs(TeachersOf(lesson)) do if t.id == npc.id then return true end end
+			end
+		end
+		return false
+	end
+	local npc
+	for _ = 1, 6 do
+		npc = RUN.Place("trainer", function() return TrainerFor(lessons, e.place) end, Teaches)
+		if not Open("trainer") then break end
+		for _, lesson in ipairs(lessons) do
+			local index
+			if lesson.rank then index = TrainerIndex(lesson.rank, info and info.name or "") else index = TrainerIndex(lesson.name) end
+			if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = (lesson.rank and "Train " or "Learn ") .. lesson.name } end
+		end
+		local who = Plain(UnitName("npc"), "string")
+		if not npc or who ~= npc.name or (GetNumTrainerServices and (Plain(GetNumTrainerServices(), "number") or 0) == 0) then break end
+		-- his window, and nothing of ours to learn in it: listed but not yet to be had, or not his at all
+		local listed
+		for _, lesson in ipairs(lessons) do
+			local his = false
+			for _, t in ipairs(TeachersOf(lesson)) do if t.id == npc.id then his = true end end
+			if his then
+				local there
+				if lesson.rank then there = RUN.RankListed(lesson.rank, info and info.name or "") else there = RUN.ServiceListed(lesson.name) end
+				if there then listed = listed or lesson else NotHis(lesson, npc.name) end
+			end
+		end
+		-- (in his list, not to be had yet - a skill, a level, coin: said when the step needs it, else let go of)
+		if listed and listed.recipe and E.DropLesson(run, listed.key) then
+			C_Timer.After(0, Guard(function() RUN.Update() end))
+			for i = #lessons, 1, -1 do if lessons[i] == listed then table.remove(lessons, i) end end
+			if not lessons[1] then return { kind = "wait", text = "Learned" } end
+		elseif listed then return { kind = "wait", text = (listed.rank and "Train " or "Learn ") .. listed.name .. " in the window" } end
+	end
+	local doing = #lessons == 1 and ((lessons[1].rank and "Train " or "Learn ") .. lessons[1].name) or ("%s and %d more"):format((lessons[1].rank and "Train " or "Learn ") .. lessons[1].name, #lessons - 1)
+	return GoTo(npc, "Trainer", doing) or { kind = "wait", doing = doing, text = "Find " .. ((info and info.name or ""):find("^[AEIOU]") and "an " or "a ") .. (info and info.name or "") .. " trainer" }
+end
+
+function ACT.learn(_, e) return { kind = "use", item = e.item, doing = "Learn " .. ItemName(e.item), text = "Learn " .. ItemName(e.item) } end
+function ACT.convert(_, e)
+	local greater = false
+	for _, pair in ipairs(R.ESSENCES) do if pair[2] == e.out then greater = true end end
+	return { kind = "use", item = e.item, text = (greater and "Use %s to combine 3 into %s" or "Use %s to split it into 3 %s"):format(ItemName(e.item), ItemName(e.out)) }
+end
+
+-- A pattern from its vendor. The vendor we were sent to, open, without it: a limited stock sold out (Tunkk: one Raptor
+-- Hide Harness, back after a while - Wowhead's comments, the user's screenshot 2026-12-03) - not that vendor again this
+-- session, and the question whether the route should go another way (the pattern may cost far more on the AH).
+function ACT.pattern(_, e)
+	local recipe = P.Recipe(e.spell)
+	local how = recipe and PL.LearnOption(recipe, RUN.recipeMiss and RUN.recipeMiss[recipe.spell])
+	local npc = how and how.kind == "vendor" and how.npc
+	local doing = "Buy " .. ItemName(e.item)
+	if not npc then return { kind = "wait", doing = doing, item = e.item, text = "No vendor has it now" } end
+	if Expecting(e.item) then return { kind = "wait", doing = doing, item = e.item, text = "Buying " .. ItemName(e.item) .. "..." } end
+	if Open("merchant") then
+		local index = MerchantIndex(e.item)
+		if index then return { kind = "merchant", index = index, count = 1, item = e.item, doing = doing, text = doing } end
+		if Plain(UnitName("npc"), "string") == npc.name then
+			RUN.recipeMiss = RUN.recipeMiss or {}
+			RUN.recipeMiss[recipe.spell] = RUN.recipeMiss[recipe.spell] or {}
+			if not RUN.recipeMiss[recipe.spell][npc.name] then
+				RUN.recipeMiss[recipe.spell][npc.name] = true
+				if npc.id then
+					PL.soldOut[recipe.spell] = PL.soldOut[recipe.spell] or {}
+					PL.soldOut[recipe.spell][npc.id] = true
+				end
+				local why = ("%s has no %s now"):format(npc.name, ItemName(e.item))
+				C_Timer.After(0, Guard(function() RUN.OptionChanged(why) end))
+			end
+			return { kind = "wait", doing = doing, item = e.item, text = npc.name .. " has none now" }
+		end
+	end
+	-- on the way: what for, with the recipe's own icon (the user 2026-12-02: "...")
+	return GoTo(npc, "Vendor", doing, e.item)
+end
+
+function ACT.vendor(run, e)
+	if Open("merchant") then
+		for _, x in ipairs(e.lines) do
+			local index = MerchantIndex(x[1])
+			if index and Expecting(x[1]) then return { kind = "wait", doing = ("Buy %d %s"):format(x[2], RUN.ToolName(x[1])), item = x[1], text = "Buying " .. RUN.ToolName(x[1]) .. "..." } end
+			if index then return { kind = "merchant", index = index, item = x[1], count = x[2], text = ("Buy %d %s"):format(x[2], RUN.ToolName(x[1])) } end
+		end
+	end
+	local ids = {}
+	for i, x in ipairs(e.lines) do ids[i] = x[1] end
+	local npc = RUN.Place("vendor", function() return VendorFor(ids, Onward(run)) end, function(npc)
+		for _, id in ipairs(ids) do if SoldBy(id, npc.name) and not (RUN.vendorMiss and RUN.vendorMiss[id] and RUN.vendorMiss[id][npc.name]) then return true end end
+		return false
+	end)
+	local first = e.lines[1]
+	local doing = #e.lines == 1 and ("Buy %d %s"):format(first[2], RUN.ToolName(first[1])) or ("Buy %d things"):format(#e.lines)
+	return GoTo(npc, "Vendor", doing, first[1]) or { kind = "wait", text = ("Buy %d %s: no vendor known for it"):format(first[2], RUN.ToolName(first[1])), missing = e.lines }
+end
+
+-- What the recipe is made at (2026-12-15: two minutes and 16 refusals looking for an anvil nobody had mentioned). The
+-- game's own word first - GetRecipeRequirements, its `met` - then how far the nearest one we know is.
+RUN.STATION_NEAR = 15 -- yards (only where the game does not say: Data/POI.lua keeps one anvil for a whole smithy)
+local function Met(spell)
+	local T = C_TradeSkillUI
+	if not (T and T.GetRecipeRequirements) then return nil end
+	local list = ns.Call(T.GetRecipeRequirements, spell)
+	for _, need in ipairs(type(list) == "table" and list or {}) do
+		if Plain(need.type, "number") == (Enum.RecipeRequirementType and Enum.RecipeRequirementType.SpellFocus or 0) then return Plain(need.met, "boolean") end
+	end
+	return nil
+end
+local function YardsTo(npc)
+	local from = Standing()
+	if not (from and npc and npc.c == from.c) then return nil end
+	return math.sqrt((npc.x - from.wx) ^ 2 + (npc.y - from.wy) ^ 2)
+end
+-- The action that takes you to it, or nil: you stand at one (or nobody can say).
+local function ToStation(e, out)
+	local kind, needs, stands = StationKind(e.spell, out)
+	if not stands or needs == "Cooking Fire" then return nil, needs end
+	local met = Met(e.spell)
+	if met == true then return nil, needs end
+	local place = kind and RUN.Place("station", function() return NearestOf(PlacesOf(kind)) end) or nil
+	local yards = YardsTo(place)
+	if met == nil and (not yards or yards <= RUN.STATION_NEAR) then return nil, needs end
+	local a = (needs or ""):find("^[AEIOU]") and "an " or "a "
+	return { kind = "wait", station = true, role = needs, at = needs, npc = place, item = out, doing = "Go to " .. a .. needs:lower(),
+		text = yards and yards > 15 and ("%s needs it: %d yards"):format(ItemName(out), math.floor(yards + 0.5)) or ItemName(out) .. " needs it: stand closer" }, needs
+end
+
+-- the craft step's action when it stopped or its fire is out; nil: craft on
+local function Stopped(run, e, needs)
+	local stop = RUN.craftStop
+	if needs == "Cooking Fire" then
+		local fl = FireLeft()
+		if (stop and stop.focus) or Met(e.spell) == false or (fl ~= nil and fl <= (CastSeconds(e.spell) or 0)) then
+			for _, kit in ipairs(FIRE_KITS) do
+				if PL.BagCount(kit) > 0 then return { kind = "use", item = kit, fire = true, text = "Light a fire: " .. ItemName(kit) } end
+			end
+			return { kind = "wait", station = true, text = "Needs a cooking fire: stand by one, or get a campfire kit" }
+		end
+	end
+	if not stop then return nil end
+	if stop.focus then return { kind = "craft", spell = e.spell, count = e.count, text = ("Needs %s: stand at one, then %s"):format(stop.focus, KEY) } end
+	return { kind = "craft", spell = e.spell, count = e.count, text = ("Stopped: %s - %s to go on"):format(stop.text, KEY) }
+end
+
+function ACT.craft(run, e)
+	local st = run.steps[e.step]
+	local r = E.Recipe(e.line, e.spell)
+	local info = P.LineInfo(run.line)
+	local go, needs = ToStation(e, r.out)
+	if go then return go end
+	if not (Open("craft") and P.OpenLine() == e.line) then
+		local openName = e.line == R.SMELT_LINE and SmeltingName() or (info and info.name)
+		return { kind = "open", spell = openName, text = "Open " .. (openName or "the profession") .. (e.make and (" to make " .. ItemName(e.make)) or "") }
+	end
+	local stopped = Stopped(run, e, needs)
+	if stopped then return stopped end
+	if e.make then return { kind = "craft", spell = e.spell, count = e.count, item = e.make, text = ("Make %d %s"):format(e.count * math.max(1, r.count or 1), ItemName(e.make)) } end
+	-- (0.99.387, the user's pick: the goal, not a count that jumps - "...", and about how many that takes. F makes
+	-- what you can of that; the step ends when the skill reaches its end, whatever is still in the count)
+	local station = PL.Station({ spell = e.spell, out = r.out })
+	local text = ("Craft to %d"):format(e.to) .. (e.about > 1 and ("  \194\183  about %d"):format(e.about) or "") .. (station and (" at your " .. station) or "")
+	-- the last step's casts still going: the game has no way for an addon to stop them
+	local left = RUN.casting and RUN.casting ~= e.spell and C_TradeSkillUI and C_TradeSkillUI.GetRemainingRecasts and Plain(C_TradeSkillUI.GetRemainingRecasts(), "number")
+	if left and left > 0 then text = "Stop crafting first  \194\183  " .. text end
+	local a = { kind = "craft", spell = e.spell, count = e.count, about = e.about, text = text }
+	-- another step's recipe for this one's points (out of material): it says which
+	if e.borrow then a.doing, a.item = st.name or ItemName(r.out), r.out end
+	return a
+end
+
+function ACT.wait(_, e)
+	local first = e.missing and e.missing[1]
+	if e.why == "gone" and first then
+		return { kind = "wait", doing = RUN.ToolName(first[1]), item = first[1], missing = e.missing, at = "Auction House", text = RUN.GoneText(first[1]) }
+	elseif e.why == "tool" and first then return { kind = "wait", doing = RUN.ToolName(first[1]), item = first[1], text = ("Needs %s: you carry none"):format(RUN.ToolName(first[1])) }
+	elseif e.why == "learn" then
+		local recipe = P.Recipe(e.spell)
+		return { kind = "wait", text = "Learn " .. (recipe and S.Name(recipe) or "the recipe") }
+	end
+	return { kind = "wait", text = "This step's recipe is not in our data" }
+end
+
+-- The later step an item is bought for, when the step under way does not use it (the user 2026-12-03: "..." - 5 Thick Armor Kit at 66, for a Forever pattern at 185): nil when it is for now.
+local function BoughtFor(run, id)
+	if not (run and id) then return nil end
+	local cur = run.cur or 1
+	for i = cur, #run.steps do
+		local st = run.steps[i]
+		local r = st.kind == "craft" and PL.StepRecipe(run.line, st)
+		if r then
+			for _, rg in ipairs(r.reagents) do
+				if rg[1] == id then return i > cur and st or nil end
+			end
+		end
+	end
+	return nil
+end
+
+--------------------------------------------------------------------------------
+-- The mailbox: only the errand's items, in its order, only what fits
+--------------------------------------------------------------------------------
+-- One attachment at a time, each after the game answered the last (MAIL_INBOX_UPDATE); a letter with a C.O.D. is never
+-- touched (it costs). Which of an item's stacks is taken is PlannerDecide.lua's own choice (E.Piece), so the mailbox gives
+-- what was named before it opened. TakeInboxItem: an ordinary call, no hardware event needed.
+local mailTake -- { want = { { item, left }, ... }, at = when the last take went out }
+RUN.MAIL_STEP, RUN.MAIL_WAIT = 0.2, 2
+-- what n units of an item need in empty slots
+local function SlotsFor(id, n)
+	local room = 0
+	local stack = ItemStack(id)
+	ns.Bags.Each(function(_, _, info) if Plain(info.itemID, "number") == id then room = room + math.max(0, stack - (Plain(info.stackCount, "number") or stack)) end end)
+	return math.ceil(math.max(0, n - room) / stack)
+end
+local function TakeNext()
+	local t = mailTake
+	if not t then return end
+	if not MailOpen() or InCombat() then mailTake = nil RUN.Update() return end
+	local boxes = {}
+	local n = Plain(GetInboxNumItems and GetInboxNumItems(), "number") or 0
+	for i = 1, n do
+		local _, _, _, _, _, cod, _, items = GetInboxHeaderInfo(i)
+		cod, items = Plain(cod, "number") or 0, Plain(items)
+		if items and items ~= 0 and cod == 0 then
+			for a = 1, (tonumber(ATTACHMENTS_MAX_RECEIVE) or 16) do
+				local _, itemID, _, count = GetInboxItem(i, a)
+				itemID, count = Plain(itemID, "number"), Plain(count, "number") or 1
+				if itemID then boxes[itemID] = boxes[itemID] or {} table.insert(boxes[itemID], { itemID, count, i, a }) end
+			end
+		end
+	end
+	for _, w in ipairs(t.want) do
+		local list = boxes[w[1]]
+		if w[2] > 0 and list then
+			-- the attachment sizes the errand named first (w.pieces), the biggest that is not more than what is still wanted:
+			-- E.Piece again on the named sum could choose another set
+			local box, piece
+			for k, size in ipairs(w.pieces) do
+				if size <= w[2] and (not box or size > box[2]) then
+					for _, b in ipairs(list) do if b[2] == size then box, piece = b, k break end end
+				end
+			end
+			box = box or list[E.Piece(list, w[2])]
+			-- (an empty slot stays: what is crafted needs one)
+			local slots = SlotsFor(box[1], box[2])
+			if slots > 0 and slots > ns.Bags.FreeTotal({ reagent = false }) + facts.bagFor(box[1]) - (t.spare or 1) then
+				-- the room went since the list was made: a new list for what there is
+				mailTake = nil
+				local run = Run()
+				if run and run.flow then run.flow.load = true end
+				RUN.Update()
+				return
+			end
+			w[2] = w[2] - box[2]
+			if piece then table.remove(w.pieces, piece) end
+			t.at = GetTime()
+			RUN.Expect(box[1], PL.CarryCount(box[1]) + box[2])
+			pcall(TakeInboxItem, box[3], box[4])
+			-- the next one after the game's answer (MailInbox), or MAIL_WAIT at most
+			C_Timer.After(RUN.MAIL_WAIT, Guard(function() if mailTake == t and GetTime() - t.at >= RUN.MAIL_WAIT - 0.01 then TakeNext() end end))
+			return
+		end
+	end
+	mailTake = nil -- nothing more to take
+	RUN.Update()
+end
+RUN.TakeNext = TakeNext
+function RUN.MailInbox()
+	local t = mailTake
+	if t and t.at then C_Timer.After(RUN.MAIL_STEP, Guard(function() if mailTake == t then TakeNext() end end)) end
+end
+function RUN.TakingMail() return mailTake ~= nil end
+-- want: { { item, count }, ... } in order
+function RUN.TakeMail(want)
+	local list = {}
+	-- (pieces: the errand's own list of attachment sizes, not a copy - a size taken is crossed off there, so a take cut
+	-- short by a closed mailbox goes on with what is left of it)
+	for i, w in ipairs(want) do list[i] = { w[1], w[2], pieces = w.pieces or {} } end
+	mailTake = { want = list }
+	TakeNext()
+end
+
+-- The action for the errand: what F does now. A flight on the way comes first (FlightAction), and a gossip an NPC opens
+-- before its window is pressed away.
+local function Act(run)
+	-- a buy confirmed and its answer not in yet: nothing else is offered (0.99.326 live 00:41: between Buy Now and the
+	-- success the eggs were not counted yet, so "Buy 12 Giant Egg" came back and the next F opened the same buy again)
+	if RUN.buying and GetTime() - (RUN.buying.at or 0) > 10 then RUN.buying = nil end -- no answer: not stuck
+	if RUN.buying then return { kind = "wait", text = "Buying " .. ItemName(RUN.buying.item) .. "...", at = "Auction House" } end
+	local bid = RUN.bidding
+	if bid and GetTime() - (bid.at or 0) < 5 then return { kind = "wait", text = "Buying " .. ItemName(bid.item) .. "...", at = "Auction House" } end
+	local a = (ACT[errand.kind] or ACT.wait)(run, errand)
+	if (a.kind == "target" or a.kind == "talk") and a.npc then
+		local here = Here()
+		if a.npc.zone and here and a.npc.zone ~= here then a = FlightAction(a) or a end
+	end
+	-- talking to an NPC we sent you to and it opened a gossip first: F picks its shop, or its training (0.99.409; 0.99.414,
+	-- report 20261206-042807 "...": a recipe learned at a trainer too)
+	if a.kind == "talk" and a.role ~= "Quest" and a.role ~= "Quest done" then
+		local training = a.role == "Trainer"
+		local vb = GossipVendorButton(training and "Interface\\GossipFrame\\TrainerGossipIcon" or nil)
+		if vb then a = { kind = "click", btn = vb, npc = a.npc, role = a.role, item = a.item, doing = a.doing, text = training and "Open training" or "Browse goods" } end
+	end
+	return a
+end
+
+-- an action that buys an item (BoughtFor names the later step it is for)
+local BUYS = { ahbuy = true, ahclick = true, ahbid = true, ahsearch = true, ahshow = true, merchant = true }
+
 function RUN.ScanDone()
-	RUN.dear = nil -- new prices: what was too dear is asked again
+	RUN.gone = nil -- new prices: what was too dear is asked again
 	local run = Run()
 	if not (run and run.scanFirst) then return end
 	run.scanFirst = nil
-	RUN.OptionChanged() -- the new prices: the route worked out again
+	RUN.OptionChanged("new prices") -- the route started on old ones: asked whether the new ones should change it
 end
 if ns.AuctionScan and ns.AuctionScan.onDone then
 	ns.AuctionScan.onDone[#ns.AuctionScan.onDone + 1] = function() RUN.ScanDone() end
-end
-
-local function NextAction(run)
-	-- a buy confirmed and its answer not in yet: nothing else is offered (0.99.326 live 00:41: between Buy Now and the
-	-- success the eggs were not counted yet, so "Buy 12 Giant Egg" came back and the next F opened the same buy again)
-	if RUN.buying and GetTime() - (RUN.buying.at or 0) > 10 then RUN.buying = nil end
-	if RUN.buying then return { kind = "wait", text = "Buying " .. ItemName(RUN.buying.item) .. "...", at = "Auction House" } end
-	local scan = ScanAction(run)
-	if scan then return scan end
-	if Open("ah") then
-		local pa = PageAction()
-		if pa then return pa end
-	end
-	local a = StepAction(run)
-	if BUSY[a.kind] or (a.kind == "wait" and (a.text or ""):find("^Buying")) or a.kind == "done" then return a end
-	local prof = Prof(run)
-	local skill = prof and prof.skill or 0
-	-- 1 a trainer open: learn every route recipe it has now
-	if Open("trainer") then
-		for _, e in ipairs(LaterRecipes(run)) do
-			local index = TrainerIndex(S.Name(e.recipe))
-			if index then return { kind = "train", index = index, name = (S.ServiceInfo(index)), text = "Learn " .. S.Name(e.recipe) .. " (for later)" } end
-		end
-	end
-	-- 2 the AH or a vendor open: the whole route's materials - and its recipes sold on the AH (report 20261204-100640,
-	-- "...": the pattern of a later step sent him back to the Auction House).
-	-- "Buy it all at the start" unticked (Planner.lua options.buyAll, the user's word 2026-12-04: "..."): nothing ahead - each step buys its own when it comes.
-	local buyAll = PL.Options().buyAll ~= false
-	if buyAll and (Open("ah") or Open("merchant")) then
-		local buy = BuyFrom(MissingAll(run), "For the rest of the route")
-		if buy then return buy end
-		-- a vendor that sells a tool a later step asks for and you own nowhere: bought while you stand there
-		if Open("merchant") then
-			for i = run.cur or 1, #run.steps do
-				local later = run.steps[i]
-				for _, tool in ipairs(later.kind == "craft" and RUN.MissingTools(later.spell) or NO_TOOLS) do
-					local owned = false
-					for _, alt in ipairs(tool.alts) do if PL.Owned(alt) > 0 then owned = true end end
-					local index = not owned and MerchantIndex(tool.item)
-					if index then return { kind = "merchant", index = index, item = tool.item, count = 1, text = "Buy " .. RUN.ToolName(tool.item), doing = "For the rest of the route" } end
-				end
-			end
-		end
-		if Open("ah") then
-			for _, e in ipairs(LaterRecipes(run)) do
-				local id = e.how and e.how.kind == "ah" and e.recipe.recipeItem
-				if id and PL.Owned(id) < 1 and not (RUN.ahTried and RUN.ahTried["recipe:" .. id]) then
-					-- searched and none listed, or dearer now than the plan counted: not this visit - its own step asks again
-					local s = RUN.search
-					local mine = s and s.item == id
-					local buyRecipe = not (mine and not s.pending and not s.best) and AHItem(id, 1, "Buy") or nil
-					if buyRecipe and (buyRecipe.kind ~= "wait" or (mine and s.pending)) then
-						buyRecipe.doing = "For the rest of the route"
-						return buyRecipe
-					end
-					RUN.ahTried = RUN.ahTried or {}
-					RUN.ahTried["recipe:" .. id] = true
-				end
-			end
-		end
-	end
-	-- 3 off to another zone: the errands here first
-	local here = Here()
-	local far = (a.kind == "target" or a.kind == "talk") and a.npc and a.npc.zone and here and a.npc.zone ~= here
-	if far and not buyAll then
-		local fa = FlightAction(a)
-		if fa then return fa end
-		return a
-	end
-	if far then
-		local before = "Before " .. a.npc.zone .. ": "
-		for _, e in ipairs(LaterRecipes(run)) do
-			local how = e.how
-			if how and how.npc and how.npc.zone == here and S.Required(e.recipe) <= skill then
-				local g = GoTo(how.npc, how.kind == "trainer" and "Trainer" or "Vendor", "Learn " .. S.Name(e.recipe) .. " now")
-				if g then return g end
-			end
-		end
-		local list = MissingAll(run)
-		if #list > 0 then
-			local ahList, vendorList = {}, {}
-			for _, m in ipairs(list) do
-				if VendorCheaper(m[1]) then vendorList[#vendorList + 1] = m else ahList[#ahList + 1] = m end
-			end
-			-- only items the last scan saw listed, and one visit per zone: what the AH or vendor did not have stays
-			-- missing and the trip goes on (review 2026-12-01: an unlisted item sent you back to the AH forever)
-			local listed = {}
-			for _, m in ipairs(ahList) do
-				if (ns.AuctionScan and ns.AuctionScan.Ladder and ns.AuctionScan.Ladder(m[1])) or S.AuctionPrice(m[1]) then listed[#listed + 1] = m end
-			end
-			-- the AH errand stays until each listed item was opened with F (RUN.ahTried, OpenBuy); opening and closing
-			-- the AH without buying no longer counts as done (23:48: it sent you to Tanaris with nothing bought)
-			local untried = {}
-			for _, m in ipairs(listed) do
-				if not (RUN.ahTried and RUN.ahTried[m[1]]) then untried[#untried + 1] = m end
-			end
-			listed = untried
-			local auc = #listed > 0 and Auctioneer()
-			if auc and auc.zone == here then return GoTo(auc, "Auction House", "Buy materials for later", listed[1][1]) end
-			local alsoIds = {}
-			for _, m in ipairs(vendorList) do alsoIds[#alsoIds + 1] = m[1] end
-			local tv = #vendorList > 0 and VendorFor(vendorList[1][1], alsoIds)
-			if tv and tv.zone == here then return GoTo(tv, "Trade goods", "Buy " .. ItemName(vendorList[1][1]) .. " for later", vendorList[1][1]) end
-		end
-		local fa = FlightAction(a)
-		if fa then return fa end
-	end
-	return a
 end
 
 --------------------------------------------------------------------------------
@@ -1421,7 +1500,7 @@ end
 
 -- What the plan counted for qty of an item: the scan's ladder filled cheapest first. Returns the dearest unit the
 -- plan needed and its average unit (the scan's market price without a ladder); nil without a scan price.
-function RUN.PlanUnit(itemID, qty)
+function RUN.ScanUnit(itemID, qty)
 	qty = math.max(1, qty or 1)
 	local ladder = ns.AuctionScan and ns.AuctionScan.Ladder and ns.AuctionScan.Ladder(itemID)
 	if ladder then
@@ -1438,6 +1517,16 @@ function RUN.PlanUnit(itemID, qty)
 	return nil
 end
 
+-- The running route's own price for an item, kept since it was planned (Planner.lua PL.UnitPrices); the scan's for anything
+-- else. 2026-12-16: every list opened at the Auction House rewrites the scan's ladder (AuctionHouse.lua), so a price held
+-- to "the scan's" was held to the one just read.
+function RUN.PlanUnit(itemID, qty)
+	local run = Run()
+	local kept = run and run.unit and run.unit[itemID]
+	if kept then return kept, kept end
+	return RUN.ScanUnit(itemID, qty)
+end
+
 -- A unit price F may buy at: within PRICE_SLACK of the dearest unit the plan counted. No scan price: never.
 function RUN.PriceOk(unit, top)
 	return top ~= nil and unit ~= nil and unit <= top * PRICE_SLACK
@@ -1447,10 +1536,19 @@ end
 -- Only units within CHEAP_BAND of the cheapest listed now (the crafting addon's way) and within PRICE_SLACK of the
 -- scan's price (the user 2026-12-05: bait listed for the scan and pulled before the buy). 0 = nothing at a price the
 -- plan allows. Second value: the cap; third: the first price over it.
+-- The cheapest: not a few units far below the rest (2026-12-15: 21 Silk Cloth at 19c among 20,000 at 1s 90c - the buy was
+-- cut to those, the rest took a second one): the price at which CHEAP_SHARE of what is wanted can be had.
+local CHEAP_SHARE = 0.2
 function RUN.BuyCount(qty, rows, top)
 	if not (rows and rows[1]) then return qty, nil, nil end
 	if not top then return 0, nil, rows[1][1] end
-	local cap = math.min(math.floor(rows[1][1] * CHEAP_BAND), math.floor(top * PRICE_SLACK))
+	local cheapest, seen = rows[1][1], 0
+	for _, r in ipairs(rows) do
+		if r[1] > top * PRICE_SLACK then break end
+		cheapest, seen = r[1], seen + r[2]
+		if seen >= qty * CHEAP_SHARE then break end
+	end
+	local cap = math.min(math.floor(cheapest * CHEAP_BAND), math.floor(top * PRICE_SLACK))
 	local ok, over = 0, nil
 	for _, r in ipairs(rows) do
 		if r[1] <= cap then ok = ok + r[2]
@@ -1461,21 +1559,52 @@ function RUN.BuyCount(qty, rows, top)
 	return math.min(qty, ok), cap, over
 end
 
--- Dearer now than the scan said: not offered again until a new scan, which the route then asks for (run.scanFirst,
--- ScanAction) and works the route out again on (RUN.ScanDone).
+-- What the Auction House has none of at a price the plan allows: RUN.gone[item] = { units, live, plan, at }. Its line is
+-- passed over until GONE_FOR seconds later, at the next visit there, or a new scan; the player is asked whether the route
+-- should go another way (RUN.OptionChanged) - when the route really is short of it.
+RUN.GONE_FOR = 300
+local function Gone(item, units, live, plan, why)
+	RUN.gone = RUN.gone or {}
+	if RUN.gone[item] then return end
+	RUN.gone[item] = { units = units, live = live, plan = plan, at = GetTime() }
+	local run = Run()
+	if not run or not run.flow then return end
+	local need = E.Need(run, RUN.Facts(run), run.flow.round)[item]
+	local recipe = true
+	for _, line in ipairs(run.flow.list or {}) do if line.id == item and not (line.pattern or line.tool) then recipe = false end end
+	if (need and E.Have(RUN.Facts(run), item) < need.mean) or (not need and recipe) then RUN.OptionChanged(why) end
+end
+function RUN.GoneText(item)
+	local g = RUN.gone and RUN.gone[item]
+	if g and g.live and g.plan then return ("Dearer now: %s (plan %s)"):format(P.CoinShort(g.live), P.CoinShort(g.plan)) end
+	if g and g.live then return "No scan price: buy it by hand" end
+	return "None on the Auction House now: look again later"
+end
 function RUN.TooDear(item, live, plan)
-	RUN.dear = RUN.dear or {}
-	if RUN.dear[item] then return end
-	RUN.dear[item] = { live = live or 0, plan = plan or 0 }
+	if RUN.gone and RUN.gone[item] then return end
 	local o = RUN.opened
 	if o and o.item == item then o.dear = true end
 	if plan then
-		Chat(("%s costs %s each now, the scan said %s: not bought."):format(ItemName(item), P.CoinShort(live or 0), P.CoinShort(plan)))
+		Chat(("%s costs %s each now, the plan said %s: not bought."):format(ItemName(item), P.CoinShort(live or 0), P.CoinShort(plan)))
 	else
 		Chat(("%s has no scan price: not bought."):format(ItemName(item)))
 	end
-	local run = Run()
-	if run and not run.scanFirst then run.scanFirst = PL.LastScan() or 0 end
+	Gone(item, 0, live or 0, plan, ("%s costs %s now, not %s"):format(ItemName(item), P.CoinShort(live or 0), P.CoinShort(plan or 0)))
+	C_Timer.After(0, Guard(function() RUN.Update() end))
+end
+
+-- The cheapest auction of somebody else's among an item search's answer: { auctionID, buyout }, or nil. A row is every auction
+-- alike, its quantity how many, its buyout the price of one; one bid on it buys one (Deals.lua, Trader.lua).
+function RUN.CheapestAuction(key)
+	local best
+	for i = 1, (Plain(C_AuctionHouse.GetNumItemSearchResults(key), "number") or 0) do
+		local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
+		local buyout = info and Plain(info.buyoutAmount, "number")
+		if buyout and not (info.containsOwnerItem or info.containsAccountItem) and (not best or buyout < best.buyout) then
+			best = { auctionID = info.auctionID, buyout = buyout }
+		end
+	end
+	return best
 end
 
 local function SetBuyCount(qty)
@@ -1547,8 +1676,6 @@ local function OpenBuy(a)
 	if not Select(f, itemID) or not f.CommoditiesBuyFrame:IsShown() then return false end
 	local buying = { item = itemID, count = qty, at = now }
 	RUN.opened = buying
-	RUN.ahTried = RUN.ahTried or {}
-	RUN.ahTried[itemID] = true
 	local warned
 	local function Hold(n, ticks)
 		if ticks <= 0 or RUN.opened ~= buying or not f.CommoditiesBuyFrame:IsShown() then return end
@@ -1605,6 +1732,27 @@ local function BindKey()
 	else SetOverrideBindingClick(widget, true, KEY, "SpookieUIPlannerKey", "LeftButton") end
 end
 
+-- Blizzard's Search button on the Buy page, when the Auction House is open there (SetSearchText works only then).
+local function AHSearchButton()
+	local ahf = _G.AuctionHouseFrame
+	if not (ahf and ahf:IsVisible() and ahf.SearchBar and ahf.SearchBar.SearchButton and ahf.SearchBar.SearchBox) then return nil end
+	local mode, modes = ahf.displayMode, _G.AuctionHouseFrameDisplayMode
+	if modes and mode ~= modes.Buy and mode ~= modes.ItemBuy and mode ~= modes.CommoditiesBuy then return nil end
+	return ahf.SearchBar.SearchButton, ahf.SearchBar.SearchBox
+end
+
+-- The recipe's name into Blizzard's search box (ChatEdit_InsertLink, as a shift-click does: ChatFrameUtilOverrides
+-- AuctionHouseFrame:SetSearchText). Only when another text stands there, so the same press never writes twice.
+local function PutInSearchBox(item)
+	local name = item and C_Item and C_Item.GetItemInfo and C_Item.GetItemInfo(item)
+	local link = item and C_Item and C_Item.GetItemInfo and select(2, C_Item.GetItemInfo(item))
+	local _, box = AHSearchButton()
+	if not (name and link and box and ChatEdit_InsertLink) then return false end
+	if box:GetText() ~= name then ChatEdit_InsertLink(link) end
+	if box:HasFocus() then box:ClearFocus() end
+	return box:GetText() == name
+end
+
 local function SetSecure()
 	if InCombat() or not keyBtn then return end
 	if action.kind == "target" and action.npc then
@@ -1616,6 +1764,12 @@ local function SetSecure()
 	elseif action.kind == "open" and action.spell then
 		keyBtn:SetAttribute("type", "macro")
 		keyBtn:SetAttribute("macrotext", "/cast " .. action.spell)
+	elseif action.kind == "ahshow" and AHSearchButton() and not RUN.dryRun and not (ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()) then
+		-- one press shows the recipe: PreClick puts its name in the box, then the secure click presses Blizzard's own
+		-- Search (2026-12-18 the user: "..."); our code never starts the search itself (taints the AH)
+		keyBtn:SetAttribute("type", "click")
+		keyBtn:SetAttribute("clickbutton", (AHSearchButton()))
+		keyBtn:SetAttribute("macrotext", nil)
 	elseif (action.kind == "ahclick" or action.kind == "click") and action.btn and not RUN.dryRun then
 		-- the press clicks Blizzard's button itself (SecureTemplates.lua SECURE_ACTIONS.click), once per press
 		keyBtn:SetAttribute("type", "click")
@@ -1625,7 +1779,7 @@ local function SetSecure()
 		keyBtn:SetAttribute("type", nil)
 		keyBtn:SetAttribute("macrotext", nil)
 	end
-	if action.kind ~= "ahclick" and action.kind ~= "click" then keyBtn:SetAttribute("clickbutton", nil) end
+	if action.kind ~= "ahclick" and action.kind ~= "click" and keyBtn:GetAttribute("type") ~= "click" then keyBtn:SetAttribute("clickbutton", nil) end
 end
 
 -- The press itself (a click or F): the hardware event the game asks for.
@@ -1684,13 +1838,17 @@ function RUN.BankMoves(wants)
 	return moves
 end
 local Press0
+RUN.PRESS_GAP = 0.4
 local function Press()
 	if InCombat() then return end
 	local a = action
 	if SPENDS[a.kind] and not RUN.dryRun then
+		-- one press until the window and the bags answer. (The action stays what it is: it used to turn into a "wait" for
+		-- this moment, and the game's "Requires Anvil", which arrives in it, was dropped - 16 times on 2026-12-15.)
+		if RUN.pressed and RUN.pressed.action == a and GetTime() - RUN.pressed.at < RUN.PRESS_GAP then return end
+		RUN.pressed = { action = a, at = GetTime(), spell = a.kind == "craft" and a.spell or nil }
 		Press0(a)
-		action = { kind = "wait", text = a.text or "" } -- until the window and bags answer (Soon below)
-		C_Timer.After(0.4, Guard(function() RUN.Update() end))
+		C_Timer.After(RUN.PRESS_GAP, Guard(function() RUN.Update() end))
 		return
 	end
 	Press0(a)
@@ -1698,12 +1856,7 @@ end
 function Press0(a)
 	if a.kind == "next" then RUN.reached = nil RUN.Update(true) return end
 	if a.kind == "mail" then
-		if not mailTake and a.want then
-			local want = {}
-			for id, n in pairs(a.want) do want[id] = n end
-			mailTake = { want = want }
-			TakeNext()
-		end
+		if not mailTake and a.take then RUN.TakeMail(a.take) end
 		return
 	end
 	if RUN.dryRun and SPENDS[a.kind] then
@@ -1717,7 +1870,8 @@ function Press0(a)
 		if a.name and S.ServiceInfo(a.index) ~= a.name then RUN.Update() return end
 		pcall(BuyTrainerService, a.index)
 	elseif a.kind == "merchant" and BuyMerchantItem then
-		if a.item then RUN.recentBuy = { item = a.item, at = GetTime() } end
+		-- (counted as on its way into the bags: the same goods are not offered again before they answer)
+		if a.item then RUN.Expect(a.item, PL.CarryCount(a.item) + math.min(a.count or 1, RUN.MerchantCount(a))) end
 		for _, n in ipairs(RUN.MerchantBuys(a)) do pcall(BuyMerchantItem, a.index, n) end
 	elseif a.kind == "ahbuy" and C_AuctionHouse then
 		if not OpenBuy(a) then Chat(("search %s on the Auction House and buy %d."):format(ItemName(a.item), a.count)) end
@@ -1730,7 +1884,7 @@ function Press0(a)
 		local s = RUN.search
 		C_Timer.After(5, Guard(function() if RUN.search == s and s and s.pending then RUN.search = nil RUN.Update() end end))
 	elseif a.kind == "ahbid" and C_AuctionHouse and C_AuctionHouse.PlaceBid then
-		RUN.bidding = { auction = a.auction, item = a.item, price = a.price }
+		RUN.bidding = { auction = a.auction, item = a.item, price = a.price, at = GetTime() }
 		events:RegisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
 		local ok = pcall(C_AuctionHouse.PlaceBid, a.auction, a.price)
 		-- that auction is gone either way: the next press searches again for the next one
@@ -1740,11 +1894,31 @@ function Press0(a)
 			events:UnregisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
 			Chat("the bid did not go through.")
 		end
+	elseif a.kind == "ahshow" then
+		-- into Blizzard's search box: ChatEdit_InsertLink puts a link there when no chat line is open (ChatFrameUtilOverrides
+		-- AuctionHouseFrame:SetSearchText); our code never starts the search (StartSearch from addon code taints the AH)
+		-- (no typing cursor is left in the box: the next press would land there as a letter, 2026-12-18 live
+		-- "Schematic: Large Seaforium Chargef")
+		local searched = keyBtn and keyBtn:GetAttribute("type") == "click"
+		if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow() then
+			Chat("close the chat line, then press " .. KEY .. " again.")
+		elseif PutInSearchBox(a.item) then
+			local again = RUN.showing and RUN.showing.item == a.item
+			RUN.showing = { item = a.item, price = a.price, at = GetTime() }
+			events:RegisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
+			if not again then
+				Chat((searched and "%s is shown: pick it, Buy Now (plan %s)." or "%s is in the search box: click Search, pick it, Buy Now (plan %s).")
+					:format(ItemName(a.item), P.CoinShort(a.price or 0)))
+			end
+		else
+			Chat(("search %s on the Auction House and buy it."):format(ItemName(a.item)))
+		end
 	elseif a.kind == "bank" and C_Container and C_Container.UseContainerItem then
 		-- (the game's own right-click on a bank slot: Blizzard_UIPanels_Game BankFrameTemplates.lua)
 		for _, move in ipairs(RUN.BankMoves(a.wants)) do pcall(C_Container.UseContainerItem, move[1], move[2]) end
 		C_Timer.After(0.5, Guard(function() RUN.Update() end))
 	elseif a.kind == "craft" and C_TradeSkillUI and C_TradeSkillUI.CraftRecipe then
+		RUN.casting, RUN.craftStop = a.spell, nil
 		local ok, err = pcall(C_TradeSkillUI.CraftRecipe, a.spell, a.count)
 		if not ok then Chat("could not craft: " .. tostring(err)) end
 	elseif a.kind == "wait" and a.missing then
@@ -1897,8 +2071,8 @@ local function Build()
 
 	-- One Blizzard tooltip backdrop (TooltipBackdropTemplate, as the options panel and the confirm): the profession page
 	-- box alone looked bare off its page (the user 2026-12-01: "...").
-	-- Everything stays PAD inside the edge. Rows: where (8-36), rule 42, current step (48-96), rule 102, next two
-	-- (106, 126), rule 150, skill bar and pager (156-172).
+	-- Everything stays PAD inside the edge. Rows: where (8-36), rule 42, current step (48-120: name, F line, price and
+	-- count), next two (130, 150), rule 174, skill bar and pager (180-196).
 	local PAD = 10
 	-- 0.99.424 (the user 2026-12-06: "...", docs/mockups/planner-widget-box.html): the Professions
 	-- window's own parts - its background (Profession-Background-Overview, the part the mockup crops) under its form's
@@ -1928,7 +2102,7 @@ local function Build()
 	-- the step's card (the profession's overview card at its own shape, 280 x 60; Update sets the profession's)
 	f.card = f:CreateTexture(nil, "BACKGROUND", nil, 2)
 	f.card:SetPoint("TOPLEFT", PAD, -42)
-	f.card:SetSize(280, 60)
+	f.card:SetSize(320, 84)
 	-- the profession's icon in a round ring on the top-left corner (as a portrait on Blizzard's panels; 0.99.424: on
 	-- the frame's corner, 6 lower - the user: "...")
 	f.ring = ns.Widgets.RingIcon(f, 44, f:GetFrameLevel() + 6)
@@ -2004,6 +2178,10 @@ local function Build()
 	nav.go:SetScript("OnClick", Guard(function()
 		if action.npc then S.Guide(action.npc, action.role or "Professions") end
 	end))
+	-- the header is the widget's handle too (the user 2026-12-21, report 031302: 11 of 13 presses to move it landed here)
+	nav.go:RegisterForDrag("LeftButton")
+	nav.go:SetScript("OnDragStart", function() if not InCombat() then f:StartMoving() end end)
+	nav.go:SetScript("OnDragStop", Guard(function() f:StopMovingOrSizing() SavePoint(f) end))
 	PL.Tip(nav.go, function(tt)
 		if action.npc then
 			tt:SetText(action.npc.name)
@@ -2019,15 +2197,17 @@ local function Build()
 	local box = CreateFrame("Frame", nil, f)
 	box:SetPoint("TOPLEFT", 0, -44)
 	box:SetPoint("TOPRIGHT", 0, -44)
-	box:SetHeight(106)
+	box:SetHeight(130)
 	f.box = box
 	box.range = Font(box, "GameFontHighlightSmall", 11, C("HIGHLIGHT"), "CENTER")
-	box.range:SetPoint("CENTER", box, "TOPLEFT", PAD + 26, -28) -- (4 left: the widest rank frame clears "180-220")
-	box.range:SetWidth(60)
+	-- (2026-12-19 live: "244/260" ran out over the step card's left edge at PAD + 26: 8 more to the right, 52 wide,
+	-- still clear of the widest rank frame round the icon)
+	box.range:SetPoint("CENTER", box, "TOPLEFT", PAD + 34, -40)
+	box.range:SetWidth(52)
 	-- the big icon: the same press as F (a plain button: a click is the hardware event)
 	box.btn = CreateFrame("Button", nil, box)
 	box.btn:SetSize(36, 36)
-	box.btn:SetPoint("TOPLEFT", PAD + 64, -10)
+	box.btn:SetPoint("TOPLEFT", PAD + 64, -22)
 	box.btn.icon = box.btn:CreateTexture(nil, "ARTWORK")
 	box.btn.icon:SetAllPoints()
 	-- the frame grows with the rank the step is in (the user 2026-12-06): wood, stone, silver, gold (RUN.RankFrame)
@@ -2066,19 +2246,19 @@ local function Build()
 	end))
 	local textX = PAD + 64 + 36 + 8 + 10 -- (10 more: clear of the widest rank frame)
 	box.textX, box.btnX, box.pad = textX, PAD + 64, PAD
-	box.name = Font(box, "GameFontNormal", 13, C("NORMAL"))
-	box.name:SetPoint("LEFT", box, "TOPLEFT", textX, -19)
-	box.name:SetPoint("RIGHT", box, "TOPRIGHT", -PAD, -19)
+	box.name = Font(box, "GameFontNormal", 14, C("NORMAL"))
+	box.name:SetPoint("LEFT", box, "TOPLEFT", textX, -16)
+	box.name:SetPoint("RIGHT", box, "TOPRIGHT", -PAD, -16)
 	box.cap = box:CreateTexture(nil, "ARTWORK")
 	box.cap:SetSize(18, 16)
-	box.cap:SetPoint("LEFT", box, "TOPLEFT", textX, -37)
+	box.cap:SetPoint("LEFT", box, "TOPLEFT", textX, -38)
 	box.cap:SetTexture("Interface\\Buttons\\UI-Quickslot2")
 	box.cap:SetTexCoord(0.2, 0.8, 0.2, 0.8)
 	box.key = Font(box, "NumberFontNormalSmallGray", 10, C("HIGHLIGHT"), "CENTER")
 	box.key:SetPoint("CENTER", box.cap)
 	box.key:SetText(KEY)
 	-- what F does: up to two lines ("Search AH: Pattern: Heavy Scorpid Vest" is longer than one)
-	box.what = Font(box, "GameFontHighlightSmall", 11, C("GREEN"))
+	box.what = Font(box, "GameFontHighlightSmall", 12, C("GREEN"))
 	box.what:SetPoint("TOPLEFT", box.cap, "TOPRIGHT", 4, 1)
 	box.what:SetPoint("RIGHT", box, "RIGHT", -PAD, 0)
 	box.what:SetJustifyV("TOP")
@@ -2094,9 +2274,10 @@ local function Build()
 	box.ahead:Hide()
 	-- what a bought recipe makes, when Blizzard's names differ (the user 2026-12-06: "..."
 	-- makes "Elixir of Greater Defense" on Forever): grey, under the F line, which keeps one line then
-	box.makes = Font(box, "GameFontHighlightSmall", 10, C("DISABLED"))
-	box.makes:SetPoint("LEFT", box, "TOPLEFT", textX, -52)
-	box.makes:SetPoint("RIGHT", box, "TOPRIGHT", -PAD, -52)
+	-- (since 0.99.552 also the F line's tail: "have 0 of 1", "for Blue Suede Gloves at 255" - the third line)
+	box.makes = Font(box, "GameFontHighlightSmall", 11, C("DISABLED"))
+	box.makes:SetPoint("LEFT", box, "TOPLEFT", textX, -68)
+	box.makes:SetPoint("RIGHT", box, "TOPRIGHT", -PAD, -68)
 	box.makes:SetWordWrap(false)
 	-- the "Coming up" tab on the step's top edge, at its right (docs/mockups/planner-widget-box.html)
 	box.tag = CreateFrame("Frame", nil, box)
@@ -2115,16 +2296,16 @@ local function Build()
 	box.tag:Hide()
 	f.rule102 = Rule(102)
 	f.rule102:Hide()
-	box.next1 = NextRow(box, 62)
-	box.next2 = NextRow(box, 82)
-	f.rule150 = Rule(150)
+	box.next1 = NextRow(box, 86)
+	box.next2 = NextRow(box, 106)
+	f.rule150 = Rule(174)
 	if L.AtlasName("ui-character-info-scrollline") then
 		f.rule150:SetAtlas(L.AtlasName("ui-character-info-scrollline"))
 		f.rule150:SetVertexColor(1, 1, 1, 1)
 		f.rule150:SetHeight(7)
 		f.rule150:ClearAllPoints()
-		f.rule150:SetPoint("LEFT", f, "TOPLEFT", PAD, -150)
-		f.rule150:SetPoint("RIGHT", f, "TOPRIGHT", -PAD, -150)
+		f.rule150:SetPoint("LEFT", f, "TOPLEFT", PAD, -174)
+		f.rule150:SetPoint("RIGHT", f, "TOPRIGHT", -PAD, -174)
 	end
 
 	-- skill bar + pager
@@ -2134,7 +2315,7 @@ local function Build()
 	local BAR_W, BAR_H = 150, 14
 	local bar = CreateFrame("Frame", nil, f)
 	bar:SetSize(BAR_W, BAR_H)
-	bar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -157)
+	bar:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -181)
 	bar.bg = bar:CreateTexture(nil, "BACKGROUND")
 	bar.bg:SetAllPoints()
 	bar.bg:SetColorTexture(0, 0, 0, 0.75)
@@ -2163,6 +2344,11 @@ local function Build()
 	bar.text:SetPoint("BOTTOMRIGHT", 0, 0)
 	bar.text:SetJustifyV("MIDDLE")
 	f.bar = bar
+	-- 2026-12-19 (report 20261219-014942: "..."):
+	-- Blizzard's own profession rank bar (Blizzard_ProfessionsTemplates' ProfessionsRankBarTemplate: its frame, the
+	-- profession's moving fill and the flare at its end), 200 wide between the box's edge and the pager, as the Camelot
+	-- profession book narrows it (overrideWidth). Our drawn bar stays as the stand-in when the template is not there.
+	RUN.BlizzardBar(f, bar)
 	bar.plus = Font(f, "GameFontNormal", 13, C("GREEN"), "CENTER")
 	bar.plus:SetPoint("BOTTOM", bar, "TOP", 0, 0)
 	bar.plus:Hide()
@@ -2298,7 +2484,7 @@ local function Build()
 	end)()
 	local pager = CreateFrame("Frame", nil, f)
 	pager:SetSize(104, 24)
-	pager:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -152)
+	pager:SetPoint("TOPRIGHT", f, "TOPRIGHT", -PAD, -176)
 	pager.prev = CreateFrame("Button", nil, pager)
 	pager.prev:SetSize(24, 24)
 	pager.prev:SetPoint("LEFT")
@@ -2330,11 +2516,22 @@ local function Build()
 	keyBtn:SetSize(1, 1)
 	keyBtn:SetPoint("TOPLEFT", -100, 100)
 	keyBtn:RegisterForClicks("AnyDown", "AnyUp")
+	-- before the secure click (down or up, whichever the game uses): the name is in the box when Search is pressed
+	keyBtn:HookScript("PreClick", Guard(function()
+		if action.kind == "ahshow" and not RUN.dryRun then
+			PutInSearchBox(action.item)
+			SetSecure() -- (a tab changed since the last update: Search is clicked only on the Buy page)
+		end
+	end))
 	keyBtn:HookScript("PostClick", Guard(function(_, _, down)
 		if down then return end
 		if action.kind == "use" and action.fire then
 			RUN.fireAt, RUN.fireUsed, RUN.craftStop = GetTime(), true, nil
 			C_Timer.After(0.5, Guard(function() RUN.Update() end))
+		elseif action.kind == "use" and errand and (errand.kind == "learn" or errand.kind == "train") then
+			-- a pattern being learned is out of the bags before it is known: nothing is worked out meanwhile
+			RUN.learning = GetTime()
+			C_Timer.After(1.6, Guard(function() RUN.Update() end))
 		elseif action.kind == "target" or action.kind == "ahclick" or action.kind == "click" then
 			C_Timer.After(0, Guard(function() RUN.Update() end))
 		elseif action.kind ~= "open" and action.kind ~= "use" then
@@ -2347,7 +2544,9 @@ end
 -- What F does now, when it is not the step itself (the user 2026-12-01: "..." - an
 -- errand stood under the step's name): its own title and icon; the step follows as the next row. nil: the step.
 local ROLE_ICON = {
+	Anvil = "Interface\\Icons\\Trade_BlackSmithing", Forge = "Interface\\Icons\\Trade_BlackSmithing",
 	["Auction House"] = "Interface\\Icons\\INV_Misc_Coin_01", Mailbox = "Interface\\Icons\\INV_Letter_15", Banker = "Interface\\Icons\\INV_Misc_Bag_10_Blue", Trainer = "Interface\\Icons\\INV_Misc_Book_11",
+	Professions = "Interface\\Icons\\INV_Misc_Book_09",
 	Vendor = "Interface\\Icons\\INV_Misc_Bag_10", ["Trade goods"] = "Interface\\Icons\\INV_Fabric_Linen_01",
 	-- an unlock quest: Blizzard's own gossip marks, the ! to take it and the ? to hand it in (QuestUtils.lua; the user
 	-- 2026-12-02: "...")
@@ -2373,7 +2572,7 @@ local function FitSizes(fs, text, sizes)
 		if not (file and fs.IsTruncated and fs:IsTruncated()) then return end
 	end
 end
-local function NameFit(fs, text) FitSizes(fs, text, { 13, 11, 10 }) end
+local function NameFit(fs, text) FitSizes(fs, text, { 14, 13, 11 }) end
 local function RowNameFit(fs, text) FitSizes(fs, text, { 11, 10, 9 }) end
 -- The step's icon and text move into the range slot when it is empty (report 20261207-022353: "..." - Scan the Auction
 -- House has no range and no verb): 48 left, the rank frame still inside the card.
@@ -2384,19 +2583,19 @@ function RUN.StepColumn(box)
 	box.shift = shift
 	local x = box.textX - shift
 	box.btn:ClearAllPoints()
-	box.btn:SetPoint("TOPLEFT", box.btnX - shift, -10)
+	box.btn:SetPoint("TOPLEFT", box.btnX - shift, -22)
 	box.name:ClearAllPoints()
-	box.name:SetPoint("LEFT", box, "TOPLEFT", x, -19)
-	box.name:SetPoint("RIGHT", box, "TOPRIGHT", -box.pad, -19)
+	box.name:SetPoint("LEFT", box, "TOPLEFT", x, -16)
+	box.name:SetPoint("RIGHT", box, "TOPRIGHT", -box.pad, -16)
 	box.cap:ClearAllPoints()
-	box.cap:SetPoint("LEFT", box, "TOPLEFT", x, -37)
+	box.cap:SetPoint("LEFT", box, "TOPLEFT", x, -38)
 	box.ahead:ClearAllPoints()
 	box.ahead:SetPoint("TOPLEFT", box, "TOPLEFT", x, -29)
 	box.ahead:SetPoint("RIGHT", box, "RIGHT", -box.pad, 0)
 	if box.makes then
 		box.makes:ClearAllPoints()
-		box.makes:SetPoint("LEFT", box, "TOPLEFT", x, -52)
-		box.makes:SetPoint("RIGHT", box, "TOPRIGHT", -box.pad, -52)
+		box.makes:SetPoint("LEFT", box, "TOPLEFT", x, -68)
+		box.makes:SetPoint("RIGHT", box, "TOPRIGHT", -box.pad, -68)
 	end
 end
 local function StepName(box, text)
@@ -2528,20 +2727,26 @@ end
 -- What is coming up that asks something of you, after the step you are on: a rank to train, a recipe to learn or buy,
 -- and the route's end - never every craft (the arrows, RUN.peek). Each: { at, icon, title, npc, where, crafts } -
 -- crafts: about how many crafts lie before it.
+local ahead -- the last answer: { steps, cur, skill, list } (asked several times while the arrows look)
 function RUN.Milestones(run)
-	local out, crafts = {}, 0
 	local cur = run.cur or 1
 	local prof = Prof(run)
+	if ahead and ahead.steps == run.steps and ahead.cur == cur and ahead.skill == (prof and prof.skill) then return ahead.list end
+	local out, crafts = {}, 0
+	ahead = { steps = run.steps, cur = cur, skill = prof and prof.skill, list = out }
 	for i = cur, #run.steps do
 		local st = run.steps[i]
 		if i > cur then
 			if st.kind == "train" then
-				local npc = Destination(run, st)
+				local npc = SpecialRank(run.line, st.name) or TrainerFor({ { rank = st.name, line = run.line, key = run.line .. ":" .. st.name } }, st.place)
 				out[#out + 1] = { at = st.at, icon = "Interface\\Icons\\INV_Misc_Book_11", title = "Train " .. (st.name or ""), npc = npc, crafts = crafts }
 			else
-				local npc, role = Destination(run, st)
+				local recipe = P.Recipe(st.spell)
+				local how = recipe and not PL.KnownRecipe(recipe) and facts.how(st)
+				local role = how == "trainer" and "Trainer" or how == "vendor" and "Vendor" or how == "ah" and "Auction House"
 				if role then
-					local recipe = P.Recipe(st.spell)
+					local learn = how == "vendor" and PL.LearnOption(recipe)
+					local npc = how == "trainer" and TrainerFor({ { recipe = recipe, key = st.spell } }, st.place) or learn and learn.npc or nil
 					local name = recipe and S.Name(recipe) or st.name or ""
 					out[#out + 1] = { at = st.from, icon = PL.ItemIcon(st.out), title = (role == "Trainer" and "Learn " or "Buy recipe: ") .. name,
 						npc = npc, where = role == "Auction House" and "Auction House" or nil, crafts = crafts }
@@ -2551,9 +2756,9 @@ function RUN.Milestones(run)
 		if st.kind == "craft" then
 			local n = st.crafts or 0
 			if i == cur and prof then
-				-- the step you are on: the share of its points still left (as Missing counts them)
-				local left = math.max(0, st.to - math.max(prof.skill or 0, st.from))
-				n = math.ceil(n * left / math.max(1, st.to - st.from))
+				-- the step you are on: what its points still left take
+				local r = PL.StepRecipe(run.line, st)
+				if r then n = math.ceil((E.Span(r, math.max(prof.skill or 0, st.from), st.to))) end
 			end
 			crafts = crafts + n
 		end
@@ -2603,7 +2808,8 @@ end
 
 -- Steps whose end is reached are done; the cursor moves on.
 -- live: the skill or cap changed while playing (not the first look at a login) - then a craft step's end is a target
--- reached (RUN.reached: the widget holds on it until F) and a rank trained is a rank up (RUN.rankUp).
+-- reached (its check and its sound; at a round's end the widget holds on it until F, RUN.reached - inside a round the next
+-- craft is the next press) and a rank trained is a rank up (RUN.rankUp).
 local function Advance(run, live)
 	local prof = Prof(run)
 	if not prof then return false end
@@ -2612,16 +2818,18 @@ local function Advance(run, live)
 		local st = run.steps[run.cur or 1]
 		if not st then break end
 		local done = false
-		if st.kind == "train" then done = (prof.cap or 0) > st.at
+		if st.kind == "train" then done = (prof.cap or 0) >= (st.cap or st.at + 1)
 		else done = (prof.skill or 0) >= st.to end
 		if not done then break end
 		run.cur = (run.cur or 1) + 1
 		moved = true
 		RUN.justDone = true
 		if live then
-			if st.kind == "craft" then
+			local after = run.steps[run.cur]
+			if st.kind == "craft" then RUN.targetDone = true end
+			if st.kind == "craft" and after and after.round ~= st.round then
 				RUN.reached = { range = ("%d-%d"):format(st.from, st.to), from = st.from, to = st.to, icon = PL.ItemIcon(st.out), fresh = true }
-			else
+			elseif st.kind == "train" then
 				RUN.rankUp = { name = st.name or "", fresh = true }
 			end
 		end
@@ -2631,8 +2839,33 @@ local function Advance(run, live)
 	return moved
 end
 
-function RUN.Update(stepMoved)
+-- What a refresh costs (SpookieProbe's profession log writes it down beside the frame times): updates = asked for, thinks =
+-- the errand worked out, draws = the widget drawn, ms / max = the time they took.
+RUN.perf = { updates = 0, thinks = 0, draws = 0, ms = 0, max = 0 }
+local drawn      -- what the widget shows, as one text: the same again draws nothing
+local stale = true -- the counts or the skill may have changed since the errand was worked out
+local function Shows(run, a, prof)
+	-- (a list longer than its text: what is taken must be what the list says now)
+	local list = ""
+	for _, x in ipairs(a.take or a.wants or {}) do list = list .. x[1] .. ":" .. x[2] .. "," end
+	return table.concat({ tostring(a.kind), a.text or "", a.doing or "", tostring(a.item), tostring(a.count), a.role or "", a.at or "", tostring(a.spell), tostring(a.index),
+		tostring(a.price), tostring(a.btn), a.npc and a.npc.name or "", a.npc and tostring(a.npc.x) or "", tostring(run.cur), tostring(prof and prof.skill), tostring(prof and prof.cap),
+		tostring(RUN.peek), RUN.reached and "r" or "", RUN.rankUp and "u" or "", RUN.justDone and "d" or "", InCombat() and "c" or "", tostring(run.line), tostring(run.to), tostring(#run.steps), list }, "|")
+end
+local Refresh
+-- stepMoved: the step changed (it fades in). soft: only a window, a target or a place changed - the errand stays, only
+-- what F does about it is asked again.
+function RUN.Update(stepMoved, soft)
 	if not widget or not widget:IsShown() then return end
+	if not soft then stale = true end
+	local t0 = debugprofilestop()
+	Refresh(stepMoved)
+	local took = debugprofilestop() - t0
+	local perf = RUN.perf
+	perf.updates, perf.ms = perf.updates + 1, perf.ms + took
+	if took > perf.max then perf.max, perf.maxAt = took, errand and errand.kind or "" end
+end
+function Refresh(stepMoved)
 	local run = Run()
 	if not run then RUN.Hide() return end
 	-- the route moves on by itself only when the skill or cap changed (a step paged back by hand stays)
@@ -2642,13 +2875,31 @@ function RUN.Update(stepMoved)
 		local live = RUN.seen ~= nil
 		if live then RUN.craftStop = nil RUN.reached = nil end -- (a skill up after a target: you went on - it shows now)
 		RUN.seen = seen
+		stale = true
 		if Advance(run, live) then stepMoved = true end
 	end
 	if stepMoved then RUN.peek = nil end -- a new step: the widget shows now
 	local st = Step(run)
 	local box, nav = widget.box, widget.nav
+	-- the errand, what F does about it, and whether the widget shows it already
+	local now
+	if not st then now = { kind = "done", text = "Route done" }
+	else
+		if stale or not errand then
+			stale = false
+			Think(run)
+		end
+		now = Act(run)
+		-- a round's end just reached: F's first press is "next step" (it clears the hold), nothing else is done
+		if RUN.reached then now = { kind = "next", text = "Stop crafting · " .. KEY .. ": next step" } end
+	end
+	RUN.StationWatch(now.station)
+	local shows = Shows(run, now, prof)
+	if shows == drawn and not stepMoved and not RUN.redraw then return end
+	drawn, RUN.redraw = shows, nil
+	action = now
+	RUN.perf.draws = RUN.perf.draws + 1
 	if not st then
-		action = { kind = "done", text = "Route done" }
 		box.range:SetText("")
 		box.btn.mark:Hide()
 		box.btn.icon:SetTexture(PL.Icon(run.line))
@@ -2659,31 +2910,9 @@ function RUN.Update(stepMoved)
 		nav.where:SetText("Done")
 		nav.npc:SetText("")
 	else
-		action = NextAction(run)
-		-- a target just reached: F's first press is "next step" (it clears the hold), nothing else is done
-		if RUN.reached then action = { kind = "next", text = "Stop crafting · " .. KEY .. ": next step" } end
-		-- talking to a vendor we sent you to and it opened a gossip first: F picks its shop
-		if action.kind == "talk" and action.role ~= "Quest" and action.role ~= "Quest done" then
-			-- (a train step: its trainer's "Train me", 0.99.409; 0.99.414, report 20261206-042807 "...": a recipe learned at a trainer too - role "Trainer")
-			local training = (st and st.kind == "train") or action.role == "Trainer"
-			local vb = GossipVendorButton(training and "Interface\\GossipFrame\\TrainerGossipIcon" or nil)
-			if vb then action = { kind = "click", btn = vb, npc = action.npc, role = action.role, item = action.item, doing = action.doing, text = training and "Open training" or "Browse goods" } end
-		end
-		-- at an open mailbox the "get your mail" errand is F's: it takes what the route needs (TakeNext)
-		if action.role == "Mailbox" and action.kind == "wait" and MailOpen() then
-			local want = MailWants(run)
-			if want then
-				local names = {}
-				for id, n in pairs(want) do names[#names + 1] = ("%d %s"):format(n, ItemName(id)) end
-				table.sort(names)
-				action = { kind = "mail", want = want, npc = action.npc, role = "Mailbox", doing = "Take from the mail",
-					text = (mailTake and "Taking: " or "Take: ") .. table.concat(names, ", ") }
-			end
-		end
 		local subTitle, subIcon = SubStep(action, st)
 		local makes = subTitle and RUN.Makes(run, action.item)
-		box.makes:SetText(makes and ("Makes " .. makes) or "")
-		if box.what.SetMaxLines then box.what:SetMaxLines(makes and 1 or 2) end
+		if box.what.SetMaxLines then box.what:SetMaxLines(2) end
 		if subTitle then
 			-- an errand first: it is the current line, the step comes next
 			-- a purchase or an AH search: the verb in the range slot (empty for an errand), the item alone as the title
@@ -2717,7 +2946,30 @@ function RUN.Update(stepMoved)
 			StepName(box, st.name or "")
 		end
 		local later = BUYS[action.kind] and BoughtFor(run, action.item)
-		box.what:SetText((action.text or "") .. TimeSuffix(action) .. (later and (" - for %s at %d"):format(later.name or "a later step", later.from or 0) or ""))
+		-- line 2 what F does, line 3 the rest ("have 0 of 1", "for Blue Suede Gloves at 255", what a recipe makes)
+		local main, tail = (action.text or ""):match("^(.-) %- (.+)$")
+		main = main or action.text or ""
+		local third = {}
+		local clock = TimeWords(action)
+		if clock ~= "" then third[#third + 1] = clock end
+		if makes then third[#third + 1] = "Makes " .. makes end
+		if tail then third[#third + 1] = tail end
+		if later then third[#third + 1] = ("for %s at %d"):format(later.name or "a later step", later.from or 0) end
+		-- the F line takes the third line too when nothing else stands there; a list that still does not fit names
+		-- fewer things ("..., 3 more") instead of a cut word (2026-12-18 live: the mailbox's "Take: 1 Schematic: Large
+		-- Seaforium Charge, 19 Solid Blasting Powder, 1...")
+		if box.what.SetMaxLines then box.what:SetMaxLines(#third == 0 and 3 or 2) end
+		box.what:SetText(main)
+		if action.take and box.what.IsTruncated then
+			local verb = main:match("^(%a+: )") or ""
+			for most = 2, 1, -1 do
+				if not box.what:IsTruncated() then break end
+				box.what:SetText(verb .. Names(action.take, most))
+			end
+			if box.what:IsTruncated() and #action.take > 1 then box.what:SetText(("%s%d things"):format(verb, #action.take)) end
+		end
+		box.makes:SetText(table.concat(third, "  \194\183  "))
+		box.makesRest = clock ~= "" and table.concat(third, "  \194\183  ", 2) or table.concat(third, "  \194\183  ")
 		-- the fire's clock runs between events: once a second while crafting with a fire clock
 		if action.kind == "craft" and FireLeft() and not RUN.clockTicker then
 			RUN.clockTicker = C_Timer.NewTicker(1, Guard(function()
@@ -2726,7 +2978,8 @@ function RUN.Update(stepMoved)
 					RUN.clockTicker = nil
 					return
 				end
-				widget.box.what:SetText((action.text or "") .. TimeSuffix(action))
+				local rest = widget.box.makesRest or ""
+				widget.box.makes:SetText(TimeWords(action) .. (rest ~= "" and ("  \194\183  " .. rest) or ""))
 				if FireLeft() <= (CastSeconds(action.spell) or 0) then RUN.Update() end
 			end))
 		end
@@ -2789,6 +3042,7 @@ function RUN.Update(stepMoved)
 	local skill, target = prof and prof.skill or 0, run.to or 1
 	local bar = widget.bar
 	bar.text:SetText(("%d / %d"):format(skill, target))
+	RUN.DrawBlizzardBar(bar, run.line, skill, target)
 	local width = math.max(1, (bar.fill.inner or 148) * math.min(1, skill / math.max(1, target)))
 	local gained = RUN.lastSkill and skill > RUN.lastSkill and skill - RUN.lastSkill or 0
 	if gained > 0 and not InCombat() then
@@ -2808,7 +3062,9 @@ function RUN.Update(stepMoved)
 	if RUN.justDone and not InCombat() then
 		box.btn.checkPop:Stop()
 		box.btn.checkPop:Play()
+		if RUN.targetDone and st and PL.Options().sounds ~= false and PlaySound then pcall(PlaySound, RUN.SOUND_REACHED) end
 	end
+	RUN.targetDone = nil
 	if not st and not RUN.celebrated then
 		RUN.celebrated = true
 		box.btn.done:Show()
@@ -2851,7 +3107,6 @@ function RUN.Update(stepMoved)
 			box.btn.lift:Play()
 			box.btn.flashGo:Play()
 			box.swellGo:Play()
-			if PL.Options().sounds ~= false and PlaySound then pcall(PlaySound, RUN.SOUND_REACHED) end
 		end
 		if not box.haloBreath:IsPlaying() then box.haloBreath:Play() end
 	else
@@ -2866,7 +3121,7 @@ function RUN.Update(stepMoved)
 			ru.fresh = false
 			ru["until"] = GetTime() + 0.8 * T
 			if not InCombat() then box.btn.lift:Play() box.btn.flashGo:Play() box.swellGo:Play() end
-			C_Timer.After(0.8 * T + 0.05, Guard(function() RUN.Update() end))
+			C_Timer.After(0.8 * T + 0.05, Guard(function() RUN.redraw = true RUN.Update() end))
 		end
 		if GetTime() < (ru["until"] or 0) then StepName(box, ru.name .. " learned") else RUN.rankUp = nil end
 	end
@@ -2890,7 +3145,7 @@ function RUN.Update(stepMoved)
 		RUN.peek = nil
 		widget.pager.text:SetText(("%d / %d"):format(math.min(run.cur or 1, #run.steps), #run.steps))
 		widget.pager.prev:SetEnabled(false)
-		widget.pager.next:SetEnabled(st ~= nil and #RUN.Milestones(run) > 0)
+		widget.pager.next:SetEnabled(st ~= nil) -- (the route's end is always ahead)
 	end
 	box.what:SetShown(not m)
 	box.makes:SetShown(not m and st ~= nil)
@@ -2935,14 +3190,40 @@ local LIVE = {
 	"GOSSIP_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "NEW_RECIPE_LEARNED", "ITEM_SEARCH_RESULTS_UPDATED",
 	"COMMODITY_SEARCH_RESULTS_UPDATED", "TAXIMAP_OPENED", "TAXIMAP_CLOSED", "GOSSIP_CLOSED", "QUEST_DETAIL", "QUEST_PROGRESS",
 	"QUEST_COMPLETE", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_FINISHED", "UI_ERROR_MESSAGE", "UPDATE_TRADESKILL_CAST_STOPPED",
-	"CHAT_MSG_SYSTEM",
+	"CHAT_MSG_SYSTEM", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYER_LEVEL_UP",
 }
+-- Heard for as long as a route is kept, the widget shown or not: goods bought and mail taken before Resume count too
+-- (2026-12-15: 30 Rough Stone taken after a /reload, before Resume, counted as "on their way" for the rest of the run).
+local LEDGER = { "MAIL_INBOX_UPDATE", "CHAT_MSG_SYSTEM" }
 
-local updateSoon = false
-local function Soon()
+-- Which of them can change a count, the skill or what is learned; the others only open a window or move a target.
+local COUNTS = { SKILL_LINES_CHANGED = true, BAG_UPDATE_DELAYED = true, MAIL_INBOX_UPDATE = true, NEW_RECIPE_LEARNED = true, TRAINER_UPDATE = true,
+	COMMODITY_PURCHASE_SUCCEEDED = true, COMMODITY_PURCHASE_FAILED = true, AUCTION_HOUSE_PURCHASE_COMPLETED = true, AUCTION_HOUSE_SHOW = true,
+	CHAT_MSG_SYSTEM = true, MERCHANT_SHOW = true, QUEST_ACCEPTED = true, QUEST_TURNED_IN = true, TRADE_SKILL_SHOW = true, UI_ERROR_MESSAGE = true,
+	BANKFRAME_OPENED = true, BANKFRAME_CLOSED = true, PLAYER_LEVEL_UP = true }
+local updateSoon, soonHard = false, false
+local function Soon(soft)
+	soonHard = soonHard or not soft
 	if updateSoon then return end
 	updateSoon = true
-	C_Timer.After(0.2, Guard(function() updateSoon = false RUN.Update() end))
+	C_Timer.After(0.2, Guard(function()
+		local hard = soonHard
+		updateSoon, soonHard = false, false
+		RUN.Update(nil, not hard)
+	end))
+end
+-- Walking to an anvil fires no event: the place is asked twice a second while the errand is to stand at one.
+local stationTicker
+function RUN.StationWatch(on)
+	if on and not stationTicker then
+		stationTicker = C_Timer.NewTicker(0.5, Guard(function()
+			if not (widget and widget:IsShown()) then RUN.StationWatch(false) return end
+			RUN.Update(nil, true)
+		end))
+	elseif not on and stationTicker then
+		stationTicker:Cancel()
+		stationTicker = nil
+	end
 end
 
 -- "You won an auction for Raw Mithril Head Trout (x11)" (ERR_AUCTION_WON_S in the client's language; Forever may add
@@ -2963,29 +3244,41 @@ function RUN.ParseAuctionWon(text)
 	return id, n
 end
 
+local mailBags = {} -- what you carried of the mail's items at the last read
 local function ReadMail()
 	if not (GetInboxNumItems and GetInboxItem) then return end
-	local counts = {}
+	local counts, parcels = {}, {}
 	local shown, total = GetInboxNumItems()
 	shown, total = Plain(shown, "number") or 0, Plain(total, "number")
 	-- every letter read: the inbox holds no more than it shows - and it shows letters (an inbox not loaded yet reads 0)
 	local whole = shown > 0 and (total == nil or total <= shown)
 	for i = 1, shown do
-		for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
-			local _, id, _, count = GetInboxItem(i, a)
-			id, count = Plain(id, "number"), Plain(count, "number")
-			if id and count then counts[id] = (counts[id] or 0) + count end
+		local _, _, _, _, _, cod = GetInboxHeaderInfo(i)
+		if (Plain(cod, "number") or 0) == 0 then -- (a letter that asks for money is not yours yet)
+			for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+				local _, id, _, count = GetInboxItem(i, a)
+				id, count = Plain(id, "number"), Plain(count, "number")
+				if id and count then
+					counts[id] = (counts[id] or 0) + count
+					parcels[#parcels + 1] = id .. ":" .. count
+				end
+			end
 		end
 	end
 	local all = P.Record("plannerMail")
 	local key = ns.CharacterKey and ns.CharacterKey() or "?"
 	local old = all[key]
 	counts.pending = type(old) == "table" and type(old.pending) == "table" and old.pending or {}
-	for id, e in pairs(counts.pending) do
-		if type(e) == "table" and e.base and (counts[id] or 0) < e.base then e.base = counts[id] or 0 end
-	end
-	all[key] = counts
+	counts.parcels = table.concat(parcels, ",")
 	PL.MailSeen(counts, whole)
+	all[key] = counts
+	-- what left the mail is on its way into the bags (by F or by hand): for a moment it is in neither
+	for id, n in pairs(type(old) == "table" and old or {}) do
+		local gone = type(id) == "number" and type(n) == "number" and n - (counts[id] or 0) or 0
+		if gone > 0 and mailBags[id] and MailOpen() then RUN.Expect(id, mailBags[id] + gone) end
+	end
+	wipe(mailBags)
+	for id in pairs(counts) do if type(id) == "number" then mailBags[id] = PL.CarryCount(id) end end
 end
 
 events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
@@ -3013,6 +3306,16 @@ events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
 			RUN.recent = { item = bid.item, count = 1, at = GetTime() }
 			Chat(("bought %s for %s - it comes by mail."):format(ItemName(bid.item), P.CoinShort(bid.price or 0)))
 			events:UnregisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
+		elseif RUN.showing and GetTime() - RUN.showing.at < 600 then
+			-- bought with Blizzard's Buy Now after F put the pattern in the search box
+			local s = RUN.showing
+			RUN.showing = nil
+			RUN.search = nil
+			PL.AddPending(s.item, 1)
+			RUN.Fly(s.item)
+			RUN.recent = { item = s.item, count = 1, at = GetTime() }
+			Chat(("bought %s - it comes by mail."):format(ItemName(s.item)))
+			events:UnregisterEvent("AUCTION_HOUSE_PURCHASE_COMPLETED")
 		end
 		Soon()
 		return
@@ -3030,33 +3333,32 @@ events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
 		if not Run() then events:UnregisterAllEvents() return end
 		-- (the prompt waited for this: with no widget the rest of the session needs no combat event)
 		if not RUN.Shown() then events:UnregisterEvent("PLAYER_REGEN_ENABLED") end
-	elseif event == "AUCTION_HOUSE_SHOW" then RUN.ahVisit = Here()
+	elseif event == "AUCTION_HOUSE_SHOW" then
+		-- another visit, a while later: what it had none of is looked for again
+		for id, g in pairs(RUN.gone or {}) do if GetTime() - g.at > RUN.GONE_FOR then RUN.gone[id] = nil end end
 	elseif event == "MERCHANT_SHOW" then
 		-- the vendor the data names for an item, open and without it (sold out, or Forever changed its list): not that
 		-- vendor for that item again this session - a fact seen, not a guess
 		local who = Plain(UnitName("npc"), "string")
-		local run = Run()
-		if who and run then
+		if who and errand and errand.kind == "vendor" then
 			C_Timer.After(0.5, Guard(function()
-				if not Open("merchant") then return end
-				for _, m in ipairs(MissingAll(run)) do
-					if SoldBy(m[1], who) and not MerchantIndex(m[1]) then
-						RUN.vendorMiss = RUN.vendorMiss or {}
-						RUN.vendorMiss[m[1]] = RUN.vendorMiss[m[1]] or {}
-						RUN.vendorMiss[m[1]][who] = true
-					end
-				end
+				if not Open("merchant") or not (errand and errand.kind == "vendor") then return end
+				for _, x in ipairs(errand.lines) do if SoldBy(x[1], who) and not MerchantIndex(x[1]) then RUN.VendorMiss(x[1], who) end end
 				RUN.Update()
 			end))
 		end
 	elseif event == "TRAINER_SHOW" then RUN.trainerOpen = true
 	elseif event == "TRAINER_CLOSED" then RUN.trainerOpen = false
-	elseif event == "MAIL_INBOX_UPDATE" then ReadMail() RUN.MailInbox()
+	elseif event == "MAIL_INBOX_UPDATE" then
+		ReadMail()
+		RUN.MailInbox()
+		if not RUN.Shown() then return end
 	elseif event == "NEW_RECIPE_LEARNED" then
 		-- a recipe learned (a trainer, a pattern): counted at once, also when the Recipes features are off and their own
 		-- listener is not on (a friend 2026-12-02: stuck on Mithril Coif after learning it)
 		local spell = Plain(a, "number")
 		if spell and P.AddLearned then P.AddLearned(spell) end
+		RUN.learning = nil
 	elseif event == "TRADE_SKILL_SHOW" then
 		-- the profession window opened: its list is the truth about what is learned
 		if P.ReadLearned then C_Timer.After(0.3, Guard(function() P.ReadLearned() RUN.Update() end)) end
@@ -3077,7 +3379,8 @@ events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
 	elseif event == "UI_ERROR_MESSAGE" then
 		-- a craft that stopped: the game's reason, while the profession window is open and F was crafting
 		local msg = Plain(b, "string")
-		if msg and action.kind == "craft" and Open("craft") then
+		local craft = action.kind == "craft" or (RUN.pressed and RUN.pressed.spell and GetTime() - RUN.pressed.at < 2)
+		if msg and craft and Open("craft") then
 			local focus = FocusOf(msg)
 			RUN.craftStop = { text = msg, focus = focus, at = GetTime() }
 			-- a fire we lit went out: how long it burned (the shortest seen is kept)
@@ -3118,15 +3421,7 @@ events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
 		local s = RUN.search
 		local key = type(a) == "table" and a or nil
 		if s and key and ns.Plain(key.itemID, "number") == s.item then
-			local best
-			for i = 1, (ns.Plain(C_AuctionHouse.GetNumItemSearchResults(key), "number") or 0) do
-				local info = C_AuctionHouse.GetItemSearchResultInfo(key, i)
-				local buyout = info and ns.Plain(info.buyoutAmount, "number")
-				local qty = info and ns.Plain(info.quantity, "number") or 1
-				if buyout and qty == 1 and not (info.containsOwnerItem or info.containsAccountItem) and (not best or buyout < best.buyout) then
-					best = { auctionID = info.auctionID, buyout = buyout }
-				end
-			end
+			local best = RUN.CheapestAuction(key)
 			s.pending, s.best = false, best
 			if not best then RUN.AhLeft(s.item, 0, s.count or 1) end
 		end
@@ -3134,7 +3429,13 @@ events:SetScript("OnEvent", Guard(function(_, event, a, b, c)
 		RUN.search, RUN.buying, RUN.bidding = nil, nil, nil
 		RUN.opened = nil
 	end
-	Soon()
+	if event == "BAG_UPDATE_DELAYED" then
+		-- (the bags as they were: a stack moved, an event of another bag)
+		ns.Bags.Sync()
+		if ns.Bags.version == RUN.bagsSeen then return end
+		RUN.bagsSeen = ns.Bags.version
+	end
+	Soon(not COUNTS[event])
 end))
 
 local function Listen(on)
@@ -3142,6 +3443,7 @@ local function Listen(on)
 	if not on then
 		-- hidden in combat: F is given back when the combat ends (review 2026-12-01)
 		if RUN.unbindAfterCombat then events:RegisterEvent("PLAYER_REGEN_ENABLED") end
+		if Run() and P.WindowOn() then for _, ev in ipairs(LEDGER) do events:RegisterEvent(ev) end end
 		return
 	end
 	for _, ev in ipairs(LIVE) do
@@ -3151,7 +3453,7 @@ local function Listen(on)
 	-- the arrow's route moving on (at the flight master, in the air): F follows it (FlightAction); once, while a route runs
 	if not RUN.routeHooked and ns.Nav and ns.Nav.OnRouteChange then
 		RUN.routeHooked = true
-		ns.Nav.OnRouteChange(function() if Run() then Soon() end end)
+		ns.Nav.OnRouteChange(function() if Run() then Soon(true) end end)
 	end
 end
 
@@ -3161,7 +3463,7 @@ end
 
 function RUN.Show(animate)
 	if not Run() then return end
-	RUN.seen = nil
+	RUN.seen, errand, RUN.redraw = nil, nil, true
 	RUN.lastSkill, RUN.justDone = nil, nil
 	RUN.celebrated = not Step(Run()) -- a route already done does not celebrate again on show
 	Build()
@@ -3188,10 +3490,9 @@ function RUN.Hide()
 	end
 	if prompt then prompt:Hide() end
 	if confirm then confirm:Hide() end
-	if not Run() then
-		RUN.search, RUN.buying, RUN.bidding, RUN.recent, RUN.dear = nil, nil, nil, nil, nil
-		Listen(false)
-	end
+	RUN.StationWatch(false)
+	if not Run() then RUN.search, RUN.buying, RUN.bidding, RUN.recent, RUN.gone = nil, nil, nil, nil, nil end
+	Listen(false)
 end
 
 function RUN.Shown() return widget ~= nil and widget:IsShown() end
@@ -3212,7 +3513,7 @@ function RUN.Prompt()
 	if not prompt or not prompt.GetObjectType then
 		-- the same look as the widget, small: the profession's ring and card art, its name and how far the route is
 		-- (a thin bar under the name), Resume / close; it slides in (the user 2026-12-01: "...")
-		local f = CreateFrame("Frame", "SpookieUIPlannerPrompt", UIParent, "TooltipBackdropTemplate")
+		local f = ns.Style.SolidPlate(CreateFrame("Frame", "SpookieUIPlannerPrompt", UIParent, "TooltipBackdropTemplate"))
 		f:SetSize(300, 40)
 		f:SetFrameStrata("MEDIUM")
 		f:SetClampedToScreen(true)
@@ -3293,6 +3594,9 @@ end
 local function Apply(run, steps, plan)
 	run.steps, run.cur, run.totals = steps, 1, plan and plan.totals
 	run.opts = CopyTable and CopyTable(PL.Options()) or PL.Options()
+	run.whole = PL.Options().whole or nil
+	-- (the round is drawn up anew around what is owned: only what it falls well short of is bought)
+	run.unit, run.flow, run.light = PL.UnitPrices(run.line, steps), nil, true
 	PL.SetRun(run)
 	RUN.Update(true)
 	PL.Redraw()
@@ -3300,54 +3604,67 @@ end
 
 -- What the AH really lists now, from a search the route made (the user 2026-12-03: "..."). The
 -- route is priced with that count instead of the last scan's (Route.lua caps the ladder: PL.ahLeft) and, when it is
--- less than this step wants, worked out again once - another recipe, or the same with what there is. A new scan
--- clears the counts (Planner.lua).
+-- less than the list wants, the player is asked once whether it should go another way. A new scan clears the counts
+-- (Planner.lua).
 RUN.BUY_SETTLE = 3
 function RUN.AhLeft(item, units, wanted)
 	if not item then return end
 	PL.ahLeft[item] = units
 	if units >= wanted then return end
 	RUN.shortSeen = RUN.shortSeen or {}
-	if RUN.shortSeen[item] then return end
-	RUN.shortSeen[item] = true
-	local why = units > 0 and ("only %d %s on the AH now"):format(units, ItemName(item)) or ("no %s on the AH now"):format(ItemName(item))
-	C_Timer.After(0.3, Guard(function() RUN.OptionChanged(why) end))
-end
-
--- What the bought-and-now-unused items are worth (the scan's price, else a vendor's): under SPARE_ASK the new route
--- is taken without asking (report 20261205-051934: "..." popped up while running, over 2 Large Fang and
--- 2 Kingsblood, without saying why).
-RUN.SPARE_ASK = 10000
-function RUN.SpareWorth(spare)
-	local worth = 0
-	for _, s in ipairs(spare) do
-		local item = R.Item(s[1])
-		local unit = S.AuctionPrice(s[1]) or (item and item.buy) or 0
-		worth = worth + unit * s[2]
+	if units > 0 then
+		-- (what there is is bought first: the question when the rest is looked for and not there)
+		if not RUN.shortSeen[item] then Chat(("only %d %s on the Auction House now, the list wants %d."):format(units, ItemName(item), wanted)) end
+		RUN.shortSeen[item] = true
+		return
 	end
-	return worth
+	C_Timer.After(0.3, Guard(function()
+		Gone(item, 0, nil, nil, ("no %s on the Auction House now"):format(ItemName(item)))
+		RUN.Update()
+	end))
 end
 
--- why: what changed when the route itself saw it (an item gone from the AH, a vendor sold out); nil for an option the
--- player changed.
+-- The first skill at which another route takes another recipe than this one, or nil: they are the same.
+local function Differs(run, steps)
+	local at, last = {}, 0
+	for i = run.cur or 1, #run.steps do
+		local st = run.steps[i]
+		if st.kind == "craft" then for s = st.from, st.to - 1 do at[s] = st.spell end last = math.max(last, st.to) end
+	end
+	local reached = 0
+	for _, st in ipairs(steps) do
+		if st.kind == "craft" then
+			for s = st.from, st.to - 1 do if at[s] ~= st.spell then return s end end
+			reached = math.max(reached, st.to)
+		end
+	end
+	return reached ~= last and math.min(reached, last) or nil
+end
+
+-- A reason to look at the route again (2026-12-16: only these - an option or the goal changed by the player, why = nil; an
+-- item the Auction House has none of, or dearer than the plan allows; a vendor without the pattern; the first scan of a
+-- route started on old prices). Worked out around what is already bought and ALWAYS asked: a running route used to change
+-- without a word when what it dropped was worth under a gold. The same route again: nothing is asked.
 function RUN.OptionChanged(why)
 	local run = Run()
 	if not run or InCombat() then return end
+	local opts = PL.Options()
+	if (run.whole or false) ~= (opts.whole or false) or (run.opts and run.opts.altsMail or false) ~= (opts.altsMail or false) then
+		-- how much is bought now, not what is made: the list is drawn up again
+		run.whole, run.flow, run.light = opts.whole or nil, nil, true
+		run.opts = CopyTable and CopyTable(opts) or opts
+		RUN.Update()
+	end
 	PL.Replan(run, function(steps, plan)
 		if Run() ~= run or InCombat() then return end
-		local spare = Unused(run.steps, steps, run)
-		if #spare == 0 or RUN.SpareWorth(spare) < RUN.SPARE_ASK then
-			Apply(run, steps, plan)
-			if why then Chat(("route worked out again: %s."):format(why)) end
-			return
-		end
-		RUN.Confirm(run, steps, plan, spare, why)
+		local from = Differs(run, steps)
+		if from then RUN.Confirm(run, steps, plan, Unused(run.steps, steps, run), why, from) end
 	end)
 end
 
-function RUN.Confirm(run, steps, plan, spare, why)
+function RUN.Confirm(run, steps, plan, spare, why, from)
 	if not confirm then
-		local f = CreateFrame("Frame", "SpookieUIPlannerConfirm", UIParent, "TooltipBackdropTemplate")
+		local f = ns.Style.SolidPlate(CreateFrame("Frame", "SpookieUIPlannerConfirm", UIParent, "TooltipBackdropTemplate"))
 		f:SetSize(300, 210)
 		f:SetFrameStrata("DIALOG")
 		f:SetPoint("CENTER", 0, 120)
@@ -3355,20 +3672,18 @@ function RUN.Confirm(run, steps, plan, spare, why)
 		f.title = Font(f, "GameFontNormal", 14, C("NORMAL"), "CENTER")
 		f.title:SetPoint("TOP", 0, -14)
 		f.title:SetText("Change the route?")
-		-- (why the route changes: up to two lines, never cut)
+		-- (why the route changes: as many lines as it needs, never cut - report 20261218-030350: two lines cut the coin's
+		-- picture to "31|...")
 		f.what = Font(f, "GameFontHighlightSmall", 11, C("HIGHLIGHT"), "CENTER")
-		f.what:SetPoint("TOP", 0, -36)
 		f.what:SetWidth(268)
 		if f.what.SetWordWrap then f.what:SetWordWrap(true) end
-		if f.what.SetMaxLines then f.what:SetMaxLines(2) end
+		if f.what.SetMaxLines then f.what:SetMaxLines(0) end
 		f.head = Font(f, "GameFontNormalSmall", 11, C("NORMAL"))
-		f.head:SetPoint("TOPLEFT", 16, -72)
 		f.head:SetText("Already bought, no longer used")
 		f.items = {}
 		for i = 1, 3 do
 			local row = CreateFrame("Frame", nil, f)
 			row:SetSize(268, 18)
-			row:SetPoint("TOPLEFT", 16, -(90 + (i - 1) * 20))
 			row.icon = row:CreateTexture(nil, "ARTWORK")
 			row.icon:SetSize(12, 12)
 			row.icon:SetPoint("LEFT", 2, 0)
@@ -3379,10 +3694,9 @@ function RUN.Confirm(run, steps, plan, spare, why)
 			f.items[i] = row
 		end
 		f.note = Font(f, "GameFontDisableSmall", 10, C("DISABLED"), "CENTER")
-		f.note:SetPoint("BOTTOM", 0, 44)
 		f.note:SetText("They stay in your bags.")
-		-- Change route (primary, left) / Cancel: the house answer pair
-		f.answers = ns.Widgets.Answers(f, { look = "panel", main = "Change route", other = "Cancel",
+		-- Change route (primary, left) / Keep route: the house answer pair, each 130 wide so the words stay inside
+		f.answers = ns.Widgets.Answers(f, { look = "panel", main = "Change route", other = "Keep route", width = 130,
 			onMain = Guard(function() f:Hide() if f.apply then f.apply() end end),
 			onOther = Guard(function() f:Hide() end) })
 		f.answers:SetPoint("BOTTOMLEFT", 16, 14)
@@ -3391,16 +3705,42 @@ function RUN.Confirm(run, steps, plan, spare, why)
 	end
 	local f = confirm
 	local why0 = why and (why:sub(1, 1):upper() .. why:sub(2)) or nil
-	f.what:SetText(why0 or ("%d steps now, %d in the new route"):format(#run.steps - (run.cur or 1) + 1, #steps))
+	-- "No Runecloth on the Auction House now. New plan from 225: 2g more."
+	local more = plan and plan.keptNet and plan.keptNet - plan.totals.pickNet
+	local new = ("New plan from %d"):format(from or 1) .. (more and math.abs(more) >= 100 and (": %s %s"):format(P.CoinShort(math.floor(math.abs(more) + 0.5)), more > 0 and "more" or "less") or "") .. "."
+	f.what:SetText(why0 and (why0 .. ". " .. new) or new)
+	-- the height from what it holds (no empty band when nothing bought goes spare)
+	local y = 36
+	f.what:ClearAllPoints()
+	f.what:SetPoint("TOP", 0, -y)
+	local wide = f.what.GetUnboundedStringWidth and Plain(f.what:GetUnboundedStringWidth(), "number") or 0
+	local lines = math.max(1, math.ceil((wide + 1) / 262))
+	y = y + math.max(14 * lines, Plain(f.what:GetStringHeight(), "number") or 14) + 12
+	f.head:SetShown(#spare > 0)
+	f.note:SetShown(#spare > 0)
+	if #spare > 0 then
+		f.head:ClearAllPoints()
+		f.head:SetPoint("TOPLEFT", 16, -y)
+		y = y + 18
+	end
 	for i, row in ipairs(f.items) do
 		local s = spare[i]
 		if s then
+			row:ClearAllPoints()
+			row:SetPoint("TOPLEFT", 16, -y)
+			y = y + 20
 			row:Show()
 			row.icon:SetTexture(PL.ItemIcon(s[1]))
 			row.name:SetText(ItemName(s[1]))
 			row.count:SetText("x" .. s[2])
 		else row:Hide() end
 	end
+	if #spare > 0 then
+		f.note:ClearAllPoints()
+		f.note:SetPoint("TOP", 0, -(y + 2))
+		y = y + 18
+	end
+	f:SetHeight(y + 10 + 22 + 14)
 	f.apply = function() Apply(run, steps, plan) end
 	f:Show()
 end
@@ -3413,6 +3753,7 @@ P.Listen("refresh", function()
 		Listen(false)
 		return
 	end
+	if Run() and not RUN.Shown() then Listen(false) end -- (the mail and the purchases are heard until it is resumed)
 	if Run() and not RUN.Shown() and not RUN.asked then
 		RUN.asked = true -- once a session: a settings change does not ask again
 		C_Timer.After(2, Guard(function() if Run() and not RUN.Shown() and P.WindowOn() then RUN.Prompt() end end))

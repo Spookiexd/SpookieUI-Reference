@@ -62,7 +62,59 @@ function Bags.Card(itemID)
 	if not card then return nil end
 	return card.text, card.color[1], card.color[2], card.color[3]
 end
-local cardFont = { size = 18, outline = "thick" } -- (the bags' own font, larger: the number is the mark)
+-- The look (the user's pick of 2026-12-15, number 4 of the sketch "..."): a dark badge with a rim in the deck's
+-- colour in the icon's lower left corner, the number in it - the card's picture stays in sight. One look everywhere:
+-- bags, bank, mailbox and the Trader (Bags.NewCard). The sizes are the sketch's, for an icon of 37; they follow the icon.
+local DISC = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
+-- A badge over an icon (a region or frame) of `size`: badge:SetCard(itemID) shows it for a card and hides it for
+-- anything else. The frame itself may be shown or hidden with the icon's other parts.
+function Bags.NewCard(parent, icon, size)
+	local k = size / 37
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetAllPoints(icon)
+	f:EnableMouse(false)
+	local body = CreateFrame("Frame", nil, f)
+	body:SetAllPoints(f)
+	body:EnableMouse(false)
+	body:Hide()
+	f.ring = body:CreateTexture(nil, "OVERLAY", nil, 0)
+	f.ring:SetTexture(DISC)
+	f.disc = body:CreateTexture(nil, "OVERLAY", nil, 1)
+	f.disc:SetTexture(DISC)
+	f.disc:SetVertexColor(0, 0, 0, 0.9)
+	f.disc:SetSize(19 * k, 19 * k)
+	f.disc:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", -1, -1)
+	f.ring:SetSize(21 * k, 21 * k)
+	f.ring:SetPoint("CENTER", f.disc, "CENTER")
+	f.text = body:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+	f.text:SetDrawLayer("OVERLAY", 2) -- (over the disc: CreateFontString takes no sublevel)
+	f.text:SetFont("Fonts\\FRIZQT__.TTF", math.max(8, math.floor(13 * k + 0.5)), "OUTLINE")
+	f.text:SetPoint("CENTER", f.disc, "CENTER", 0.5, 0)
+	f.text:SetWordWrap(false)
+	function f:SetCard(itemID)
+		local text, r, g, b = Bags.Card(itemID)
+		self.text:SetText(text or "")
+		if text then
+			self.text:SetTextColor(r, g, b)
+			self.ring:SetVertexColor(r, g, b, 1)
+		end
+		body:SetShown(text ~= nil)
+		return text ~= nil
+	end
+	function f:GetText() return self.text:GetText() end
+	function f:GetTextColor() return self.text:GetTextColor() end
+	return f
+end
+
+-- A Darkmoon card's number on an icon of ours (the loot feed, the drop toast, the Sell list): the badge is made for the
+-- first card the icon shows, kept in holder.number; nothing for anything else. holder: the icon's frame.
+function Bags.PaintNumber(holder, icon, size, itemID)
+	if not holder.number then
+		if not Bags.Card(itemID) then return end
+		holder.number = Bags.NewCard(holder, icon, size)
+	end
+	holder.number:SetCard(itemID)
+end
 
 -- Each mark is its own switch (0.89.5: the Gear page's switch retired, GearOptions.lua).
 local function On(key) return db and db[key] end
@@ -95,9 +147,7 @@ local function Overlay(button)
 	o.new:SetAtlas(NEW)
 	o.new:SetSize(12, 12)
 	o.new:SetPoint("BOTTOMLEFT", 1, 1)
-	o.card = o:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	o.card:SetPoint("CENTER", 0, 0)
-	o.card:SetWordWrap(false)
+	o.card = Bags.NewCard(o, o, 37)
 	o.level:Hide() o.star:Hide() o.arrow:Hide() o.new:Hide() o.card:Hide()
 	overlays[button] = o
 	return o
@@ -212,14 +262,7 @@ function Draw(button, bag, slot)
 	end
 	o.new:SetShown(On("bagForeverNew") and ns.Gear and ns.Gear.ForeverNew(id) or false)
 	-- a Darkmoon card: its number, in its deck's colour
-	local card, cr, cg, cb = Bags.Card(id)
-	if card then
-		cardFont.font = db.bagFont
-		if ns.GearTextFont then ns.GearTextFont(o.card, cardFont, "font", "size", "outline") end
-		o.card:SetText(card)
-		o.card:SetTextColor(cr, cg, cb)
-	end
-	o.card:SetShown(card ~= nil)
+	o.card:SetShown(o.card:SetCard(id))
 	local _, _, _, equipLoc = C_Item.GetItemInfoInstant(link)
 	local gear = ns.Gear and ns.Gear.IsGear(Plain(equipLoc))
 	if not gear then o.level:Hide() o.arrow:Hide() return end
@@ -569,8 +612,7 @@ end
 local cardMarks = setmetatable({}, { __mode = "k" }) -- a button that is no bag's -> our frame with the number
 local function CardOn(button, itemID)
 	local mark = cardMarks[button]
-	local text, r, g, b = Bags.Card(itemID)
-	if not (text and AnyOn()) then
+	if not (Bags.Card(itemID) and AnyOn()) then
 		if mark then mark:Hide() end
 		return nil
 	end
@@ -579,15 +621,10 @@ local function CardOn(button, itemID)
 		mark:SetAllPoints(button)
 		mark:SetFrameLevel(button:GetFrameLevel() + 2)
 		mark:EnableMouse(false)
-		mark.card = mark:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-		mark.card:SetPoint("CENTER", 0, 0)
-		mark.card:SetWordWrap(false)
+		mark.card = Bags.NewCard(mark, mark, 37)
 		cardMarks[button] = mark
 	end
-	cardFont.font = db.bagFont
-	if ns.GearTextFont then ns.GearTextFont(mark.card, cardFont, "font", "size", "outline") end
-	mark.card:SetText(text)
-	mark.card:SetTextColor(r, g, b)
+	mark.card:SetCard(itemID)
 	mark:Show()
 	return mark
 end
@@ -696,12 +733,69 @@ Bags.MailForget = function()
 end
 
 --------------------------------------------------------------------------------
+-- The roll window, the loot window and a trade
+--------------------------------------------------------------------------------
+
+-- 0.99.526 (report 20261215-024735, a Five of Elementals up for a roll: "..."): the number on the roll window's icon, the loot window's and a trade's. The bags' rule: while any mark is
+-- on. Read from the game's own links (GetLootRollItemLink, GetLootSlotLink, GetTradePlayerItemLink /
+-- GetTradeTargetItemLink); the loot feed, the drop toast and the Sell list draw their own (Bags.PaintNumber).
+local function LinkID(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, link = pcall(fn, ...)
+	link = ok and Plain(link) or nil
+	return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+end
+
+local rollHooked = setmetatable({}, { __mode = "k" })
+local function DrawRoll(frame)
+	local icon, rollID = frame.IconFrame, Plain(frame.rollID)
+	if type(icon) == "table" then CardOn(icon, type(rollID) == "number" and LinkID(rawget(_G, "GetLootRollItemLink"), rollID) or nil) end
+end
+local function DrawRolls()
+	for i = 1, 4 do
+		local frame = rawget(_G, "GroupLootFrame" .. i)
+		if type(frame) == "table" then
+			if not rollHooked[frame] then
+				rollHooked[frame] = true
+				frame:HookScript("OnShow", Guard(DrawRoll)) -- (a roll that waited for a free window comes without an event)
+			end
+			if frame:IsShown() then DrawRoll(frame) end
+		end
+	end
+end
+
+local function DrawLoot()
+	local frame = rawget(_G, "LootFrame")
+	local box = type(frame) == "table" and frame:IsShown() and frame.ScrollBox
+	if type(box) ~= "table" or type(box.ForEachFrame) ~= "function" then return end
+	box:ForEachFrame(function(row)
+		local slot = type(row.GetSlotIndex) == "function" and Plain(row:GetSlotIndex())
+		if type(row.Item) == "table" then CardOn(row.Item, type(slot) == "number" and LinkID(rawget(_G, "GetLootSlotLink"), slot) or nil) end
+	end)
+end
+
+local function DrawTrade()
+	for i = 1, 7 do
+		local mine, theirs = rawget(_G, "TradePlayerItem" .. i .. "ItemButton"), rawget(_G, "TradeRecipientItem" .. i .. "ItemButton")
+		if type(mine) == "table" then CardOn(mine, LinkID(rawget(_G, "GetTradePlayerItemLink"), i)) end
+		if type(theirs) == "table" then CardOn(theirs, LinkID(rawget(_G, "GetTradeTargetItemLink"), i)) end
+	end
+end
+
+-- Drawn on the next frame: Blizzard's own handler of the same event fills the window first or after ours.
+local WINDOW_EVENTS = { START_LOOT_ROLL = DrawRolls, LOOT_OPENED = DrawLoot, LOOT_SLOT_CHANGED = DrawLoot, LOOT_SLOT_CLEARED = DrawLoot,
+	TRADE_SHOW = DrawTrade, TRADE_PLAYER_ITEM_CHANGED = DrawTrade, TRADE_TARGET_ITEM_CHANGED = DrawTrade }
+for event, draw in pairs(WINDOW_EVENTS) do WINDOW_EVENTS[event] = Guard(draw) end
+Bags.DrawWindows = function() DrawRolls() DrawLoot() DrawTrade() end -- (the harness)
+
+--------------------------------------------------------------------------------
 -- Start
 --------------------------------------------------------------------------------
 
 local events = CreateFrame("Frame")
 events:SetScript("OnEvent", Guard(function(_, event)
 	if MAIL_EVENTS[event] then MailEvent(event) return end
+	if WINDOW_EVENTS[event] then C_Timer.After(0, WINDOW_EVENTS[event]) return end
 	if event == "PLAYER_EQUIPMENT_CHANGED" then wipe(gainCache) tipCache:Clear() end
 	HookAll() -- frames generated later (a bag bought, the combined frame switched)
 	MarkAll()
@@ -735,6 +829,9 @@ function Bags.Refresh(settings)
 	end
 	-- (0.99.509) the mailbox's card numbers follow the same switch
 	for event in pairs(MAIL_EVENTS) do
+		if on then events:RegisterEvent(event) else events:UnregisterEvent(event) end
+	end
+	for event in pairs(WINDOW_EVENTS) do
 		if on then events:RegisterEvent(event) else events:UnregisterEvent(event) end
 	end
 	MailRefresh(on)

@@ -76,6 +76,8 @@ local KINDS = {
 		words = { "battlemaster", "battlemasters", "battleground", "battlegrounds", "bg", "pvp", "warsong", "arathi", "alterac" } },
 	portal = { label = "Portal trainer", sets = { "portal" }, file = function() return KindIcon("portal") end, square = true, role = "Portal Trainer",
 		words = { "portal", "portals", "portal trainer", "teleport" } },
+	poison = { label = "Poison vendor", sets = { "poison" }, file = function() return KindIcon("poison") end, square = true, role = Note,
+		words = { "poison", "poisons", "poison vendor", "flash powder" } },
 	anvil = { label = "Anvil", sets = { "anvil" }, object = true, file = function() return KindIcon("anvil") end, square = true, role = "Anvil",
 		words = { "anvil", "anvils", "smithy" } },
 	forge = { label = "Forge", sets = { "forge" }, object = true, file = function() return KindIcon("forge") end, square = true, role = "Forge",
@@ -131,7 +133,7 @@ function D.KindsFor(word)
 	local out = {}
 	if q == "" then return out end
 	local order = { "repair", "flight", "innkeeper", "class", "ammo", "food", "mailbox", "stable", "banker", "auction", "profession",
-		"petfood", "pettrainer", "riding", "weaponmaster", "battlemaster", "portal", "anvil", "forge", "moonwell" }
+		"petfood", "pettrainer", "riding", "weaponmaster", "battlemaster", "portal", "poison", "anvil", "forge", "moonwell" }
 	for _, key in ipairs(order) do
 		for _, w in ipairs(KINDS[key].words) do
 			if Names(q, w) then out[#out + 1] = KINDS[key] break end

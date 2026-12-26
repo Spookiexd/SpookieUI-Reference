@@ -2,7 +2,7 @@
 ## Title: SpookieUI
 ## Notes: Spookie's collection of UI tweaks and tools.
 ## Author: Spookie
-## Version: 0.99.522
+## Version: 0.99.625
 ## LoadSavedVariablesFirst: 1
 ## SavedVariables: SpookieUIDB, SpookieWT_WeaponGrouping, SpookieWT_ShowKnownWeaponSkills, SpookieWT_SpellDisplay, SpookieWT_SideBySide, SpookieUIAuctionDB, SpookieUIFarmDB
 ## SavedVariablesPerCharacter: SpookieWT_LearnedPetAbilities, SpookieWT_NeedsToOpenBeastTraining, SpookieWT_IgnoredSpells
@@ -10,6 +10,7 @@
 ## AddonCompartmentFunc: SpookieUI_OnAddonCompartmentClick
 
 Core.lua
+Private\Mine.lua
 Migrations.lua
 SettingsText.lua
 Profiles.lua
@@ -44,6 +45,7 @@ UI\Bags.lua
 UI\TooltipLines.lua
 UI\SelfTest.lua
 UI\ModelFit.lua
+UI\DarkPanel.lua
 UI\TooltipModel.lua
 UI\MenuIcons.lua
 UI\SideMenu.lua
@@ -89,6 +91,11 @@ Modules\Combat\DamageMeter.lua
 UI\AlertStack.lua
 Data\DebuffSounds.lua
 Modules\Combat\Helpers.lua
+Modules\Combat\PaladinSeal\Model.lua
+Modules\Combat\PaladinSeal\Seal.lua
+Modules\Combat\PaladinSeal\Display.lua
+Modules\Combat\PaladinSeal\PaladinSeal.lua
+Modules\Combat\JudgementWisdom.lua
 Data\QuestItems.lua
 Data\HandIns.lua
 Modules\Tooltips\HandIns.lua
@@ -97,6 +104,8 @@ Modules\Tooltips\ItemCompare.lua
 Modules\Tooltips\GatherSkill.lua
 Modules\Tooltips\Tooltips.lua
 Data\EnchantRanks.lua
+Data\EnchantReach.lua
+Data\EnchantBest.lua
 Data\PersonalWeights.lua
 Modules\Character\EnchantRank.lua
 Modules\Character\GearData.lua
@@ -118,6 +127,7 @@ Modules\QoL\ErrorText.lua
 Modules\QoL\Interface.lua
 Modules\QoL\Reminders.lua
 Modules\QoL\GrowlPrompt.lua
+Modules\QoL\GunSilencer.lua
 Modules\QoL\ChatCopy.lua
 Modules\QoL\Mail.lua
 Modules\QoL\QuestValue.lua
@@ -128,6 +138,7 @@ Modules\QoL\RestockLists.lua
 Modules\QoL\Merchant.lua
 Modules\QoL\AmmoUpgrade.lua
 Modules\QoL\Bank.lua
+Modules\QoL\ItemSpells.lua
 Modules\QoL\Owned.lua
 Data\Restock.lua
 Modules\QoL\RestockLevel.lua
@@ -155,7 +166,9 @@ Modules\QoL\XPOverview.lua
 Modules\QoL\LootFeed.lua
 Modules\AuctionHouse\Prices.lua
 Modules\AuctionHouse\Scan.lua
+Data\Disenchant.lua
 Modules\AuctionHouse\AuctionHouse.lua
+Modules\AuctionHouse\Disenchant.lua
 Modules\AuctionHouse\History.lua
 Modules\AuctionHouse\Tabs.lua
 Modules\AuctionHouse\Live.lua
@@ -206,11 +219,13 @@ Data\LootRecipes.lua
 Data\LootHints.lua
 Data\LootChances.lua
 Data\BossAbilities.lua
+Data\RaidAbilities.lua
 Data\FightTips.lua
 Data\DungeonTips.lua
 Data\QuestTips.lua
 Data\DungeonMaps.lua
 Data\DungeonTileMaps.lua
+Data\DungeonRooms.lua
 Data\RaidBosses.lua
 Data\RaidPlans.lua
 Data\RaidLoot.lua
@@ -297,12 +312,21 @@ Modules\Farming\Data.lua
 Modules\Farming\Recorder.lua
 Modules\Farming\Model.lua
 Modules\Farming\Lists.lua
+Modules\Farming\Price.lua
+Modules\Farming\Farms.lua
 Modules\Farming\Tip.lua
 Modules\Farming\Window.lua
 Modules\Farming\Tracker.lua
 Modules\Farming\Farming.lua
 Modules\Farming\Panel.lua
 Modules\Farming\History.lua
+Modules\DungeonWindow\Model.lua
+Modules\DungeonWindow\Run.lua
+Modules\DungeonWindow\Window.lua
+Modules\DungeonWindow\DungeonWindow.lua
+Modules\DungeonMap\Model.lua
+Modules\DungeonMap\Window.lua
+Modules\DungeonMap\DungeonMap.lua
 Data\Professions.lua
 Data\ProfessionsRecipes.lua
 Data\ProfessionTools.lua
@@ -323,6 +347,7 @@ Modules\Professions\Unlearned.lua
 Modules\Professions\RankAlert.lua
 Modules\Professions\Preview.lua
 Modules\Professions\Probe.lua
+Modules\Professions\PlannerDecide.lua
 Modules\Professions\Planner.lua
 Modules\Professions\PlannerRun.lua
 
@@ -373,7 +398,15 @@ Modules\Training\Toast.lua
 Modules\Training\Training.lua
 
 UI\Answer.lua
+Data\AddonProfiles.lua
+UI\AddonProfiles.lua
+UI\CappingAsk.lua
+UI\BigWigsAsk.lua
 UI\Launchers.lua
+Private\RaidItems.lua
+Private\RaidData.lua
+Private\RaidWindow.lua
+Private\RaidReady.lua
 Modules\QoL\Performance.lua
 UI\ProfilePopups.lua
 UI\Confirm.lua

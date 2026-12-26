@@ -30,7 +30,8 @@ Profit.CUT = ns.AuctionPrices and ns.AuctionPrices.CUT or 0.05
 -- prices = { ah = fn(id) -> copper, at | nil, vendorBuy = fn(id) -> copper | nil, vendorSell = fn(id) -> copper | nil,
 --            bop = fn(id) -> bool }; settings = { sellsFor = "ah" | "vendor" | "higher", reagentsAt = "ah" | "cheapest" }.
 -- Returns { cost, each, sell, profit, count, sellWhere, reagents = { { id, n, price, where } }, at } - profit nil when a
--- price is missing (missing = the first item without one).
+-- price is missing (missing = the first item without one). noSale: what it makes cannot be sold at all (an enchant makes
+-- no item; a bind-on-pickup item no vendor buys): its cost is the whole answer, and missing counts the reagents only.
 function Profit.Compute(recipe, count, prices, settings)
 	settings = settings or {}
 	count = count or recipe.count or 1
@@ -81,8 +82,9 @@ function Profit.Compute(recipe, count, prices, settings)
 	end
 	out.each, out.sellWhere, out.at = each, sellWhere, oldest
 	if each then out.sell = each * count end
-	if not each and not out.missing then out.missing = recipe.item or 0 end
-	if not out.missing then out.profit = out.sell - out.cost end
+	if not each and (not recipe.item or (prices.bop(recipe.item) and not prices.vendorSell(recipe.item))) then out.noSale = true end
+	if not each and not out.noSale and not out.missing then out.missing = recipe.item end
+	if each and not out.missing then out.profit = out.sell - out.cost end
 	return out
 end
 
@@ -193,14 +195,16 @@ function Profit.Tooltip(owner, recipe, anchor)
 	end
 	local N = P.COLOR.NORMAL
 	GameTooltip:AddDoubleLine("Costs", result.missing and result.cost == 0 and "?" or P.Money(result.cost), N[1], N[2], N[3], W[1], W[2], W[3])
-	local sells = "?"
-	if result.sell then
-		sells = P.Money(result.sell) .. (result.sellWhere == "ah" and " AH, after the 5% cut" or " Vendor")
-		if result.count > 1 then sells = sells .. (" (%d)"):format(result.count) end
+	if not result.noSale then -- (an enchant: the cost is the whole answer, report 20261215-001634)
+		local sells = "?"
+		if result.sell then
+			sells = P.Money(result.sell) .. (result.sellWhere == "ah" and " AH, after the 5% cut" or " Vendor")
+			if result.count > 1 then sells = sells .. (" (%d)"):format(result.count) end
+		end
+		GameTooltip:AddDoubleLine("Sells for", sells, N[1], N[2], N[3], W[1], W[2], W[3])
+		local text, c = Profit.ValueText(result, true)
+		GameTooltip:AddDoubleLine("Profit", text, N[1], N[2], N[3], c[1], c[2], c[3])
 	end
-	GameTooltip:AddDoubleLine("Sells for", sells, N[1], N[2], N[3], W[1], W[2], W[3])
-	local text, c = Profit.ValueText(result, true)
-	GameTooltip:AddDoubleLine("Profit", text, N[1], N[2], N[3], c[1], c[2], c[3])
 	if result.missing then
 		GameTooltip:AddLine("Scan at the Auction House to price these", D[1], D[2], D[3], true)
 	else
@@ -293,6 +297,9 @@ end
 --   Profit  60%                                     +1g 38s      (green; a loss light red; "?" without a price)
 --   All 12 you can make                            +16g 56s      (only when you can make more than one)
 --   Scanned 2 h ago                                              (or: Scan the Auction House to price this)
+-- What cannot be sold (an enchant; report 20261215-001634: "...") has one row and the scan's age:
+--   Costs to make                               44g 62s 41c
+--   Scanned 2 h ago
 -- It lies in the form's free lower part, above the row Track Recipe stands in. How much room there is is measured
 -- (the lowest shown reagent slot down to that row): the whole card when it fits, else the Profit row with one line
 -- "Costs 2g 30s  ·  sells 3g 68s", else the Profit row alone, else nothing (the Profit tab of the Recipes window has
@@ -323,6 +330,7 @@ Profit.CARD = CARD
 -- The heights of the three sizes (the "all" row counts only when it shows).
 local function FullHeight(withAll) return 12 + 5 + 12 + 4 + 12 + 6 + 1 + 6 + 14 + (withAll and (4 + 12) or 0) + 6 + 10 end
 local COMPACT_HEIGHT, TINY_HEIGHT = 14 + 4 + 12, 14
+local COST_HEIGHT = 14 + 6 + 10 -- the cost-only card
 
 local function Text(parent, font, justify)
 	local fs = parent:CreateFontString(nil, "OVERLAY", font)
@@ -532,6 +540,13 @@ function Profit.CardTexts(result, canMake)
 	local costEach = costKnown and result.cost / count or nil
 	out.note = count > 1 and ("each of %d a craft"):format(count) or ""
 	out.cost = costEach and P.Money(math.floor(costEach + 0.5)) or "?"
+	if result.noSale then
+		out.noSale = true
+		out.profitLabel, out.profit = count > 1 and "Costs to make one" or "Costs to make", out.cost
+		out.color = costEach and P.COLOR.HIGHLIGHT or P.COLOR.DISABLED
+		out.foot = not costEach and "Scan the Auction House to price this" or result.at and ("Scanned " .. Profit.Ago(result.at)) or "Vendor prices"
+		return out
+	end
 	out.sellLabel = result.sellWhere == "vendor" and "Sells to a vendor" or "Sells at the Auction House"
 	out.sell = result.each and P.Money(result.each) or "?"
 	local profitEach = known and (result.each - result.cost / count) or nil
@@ -564,6 +579,18 @@ end
 
 -- Lays the card out at one of its sizes ("full", "compact", "tiny") from the top down.
 local function Lay(card, size, texts)
+	if texts.noSale then
+		for _, fs in ipairs({ card.heading, card.note, card.costLabel, card.cost, card.sellLabel, card.sell, card.rule, card.allLabel, card.all, card.line }) do fs:Hide() end
+		card:SetHeight(size == "full" and COST_HEIGHT or TINY_HEIGHT)
+		card.profitLabel:ClearAllPoints()
+		card.profitLabel:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+		card.profit:ClearAllPoints()
+		card.profit:SetPoint("TOPRIGHT", card, "TOPRIGHT", 0, 0)
+		card.foot:ClearAllPoints()
+		card.foot:SetPoint("TOPLEFT", card, "TOPLEFT", 0, -20)
+		card.foot:SetShown(size == "full")
+		return
+	end
 	local full, compact = size == "full", size == "compact"
 	local withAll = full and texts.all ~= nil
 	card:SetHeight(full and FullHeight(withAll) or (compact and COMPACT_HEIGHT or TINY_HEIGHT))
@@ -604,7 +631,8 @@ end
 function Profit.PaintCard(card, result, canMake, room)
 	local texts = Profit.CardTexts(result, canMake)
 	local size
-	if room == nil or room >= FullHeight(texts.all ~= nil) then size = "full"
+	if room == nil or room >= (texts.noSale and COST_HEIGHT or FullHeight(texts.all ~= nil)) then size = "full"
+	elseif texts.noSale then size = room >= TINY_HEIGHT and "tiny" or nil
 	elseif room >= COMPACT_HEIGHT then size = "compact"
 	elseif room >= TINY_HEIGHT then size = "tiny" end
 	card.size = size
@@ -613,8 +641,8 @@ function Profit.PaintCard(card, result, canMake, room)
 	card.note:SetText(texts.note)
 	card.costLabel:SetText("Costs to make")
 	card.cost:SetText(texts.cost)
-	card.sellLabel:SetText(texts.sellLabel)
-	card.sell:SetText(texts.sell)
+	card.sellLabel:SetText(texts.sellLabel or "")
+	card.sell:SetText(texts.sell or "")
 	card.profitLabel:SetText(texts.profitLabel)
 	card.profit:SetText(texts.profit)
 	card.profit:SetTextColor(texts.color[1], texts.color[2], texts.color[3])
@@ -622,7 +650,7 @@ function Profit.PaintCard(card, result, canMake, room)
 	card.all:SetText(texts.all or "")
 	if texts.all then card.all:SetTextColor(texts.color[1], texts.color[2], texts.color[3]) end
 	card.foot:SetText(texts.foot)
-	card.line:SetText(texts.line)
+	card.line:SetText(texts.line or "")
 	Lay(card, size, texts)
 	card:Show()
 	return size

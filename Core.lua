@@ -1,6 +1,6 @@
 local addonName, ns = ...
 
-ns.VERSION = "0.99.522" -- must equal the toc's Version (docs/checktoc.js checks); the toc alone is only read at a client start
+ns.VERSION = "0.99.625" -- must equal the toc's Version (docs/checktoc.js checks); the toc alone is only read at a client start
 ns.modules = {}
 ns.moduleOrder = {}
 
@@ -158,7 +158,7 @@ end
 -- What the client calls this character, as a plain first part and surname (or nil). Forever names have two parts
 -- ("My Character"). Camelot's NameUtil (Blizzard_FrameXMLUtil/Camelot/NameUtil.lua, the one its toc loads) reads
 -- UnitName(unit) as name, surname and joins them with CHARACTERNAME_SURNAME_SEPARATOR; NameUtil.IsPlayerMe reads
--- UnitNameUnmodified("player") the same way. The 1.60.1 dump saw "Cara Vaggio", nil (the whole name first): that
+-- UnitNameUnmodified("player") the same way. The 1.60.1 dump saw "First Last", nil (the whole name first): that
 -- comes out unchanged here. For "player" the second return is never a realm (it is nil off Camelot).
 local function NameParts()
 	local name, surname = UnitName("player")
@@ -786,6 +786,11 @@ function ns.QolRuleDefaults(def)
 		for key, value in pairs(shipped[def.id] or {}) do
 			if QolKey(def, key) then out[key] = value end
 		end
+		-- a key born after the preset was frozen keeps its qolDefaults value: the preset never set it, and reading the
+		-- preset through a later neutral default change (0.99.570, launchers.addonProfiles) must not give it Off's old one
+		for key, value in pairs(def.qolDefaults or {}) do
+			if QolKey(def, key) then out[key] = value end
+		end
 		return out
 	end
 	local pick = ns.QOL_MODULES[def.id]
@@ -986,6 +991,7 @@ ns.RECORDS = {
 	recent = true, characters = true, migrated = true, never = true, restockLists = true, keepList = true, sellStates = true, ammoPrices = true,
 	plateMetrics = true, copyWindow = true, rareButtonPoint = true, rareEnemyPlatesWas = true,
 	snapshots = true, account = true, -- the bank view's saved bank copies
+	bankTaint = true, -- who wrote the bank panel's bank type when it was not the game (Modules/QoL/Bank.lua WatchTaint)
 	flightsSure = true, -- which kept flight times come from a flight seen to arrive (Modules/Guide/NavigationFlight.lua, 0.99.511)
 	petSlots = true, -- the extra pet bar's spells per character
 	petModes = true, -- the stance and movement command last pressed on the extra pet bar, per character
@@ -1381,6 +1387,11 @@ end
 -- /rl: the game has no short form of /reload.
 SLASH_SPOOKIERELOAD1 = "/rl"
 SlashCmdList["SPOOKIERELOAD"] = function() ReloadUI() end
+
+-- /dng: /spookie dungeon, the dungeon run window back after its Close (the user 2026-12-19: "...");
+-- /dng reset: its stats start over
+SLASH_SPOOKIEDUNGEON1 = "/dng"
+SlashCmdList["SPOOKIEDUNGEON"] = function(msg) Slash.Dispatch("dungeon " .. (type(msg) == "string" and msg or "")) end
 
 -- /kb: SpookieUI's own keybind mode (0.99.60, UI/KeybindMode.lua), opened and closed again. Blizzard's Quick Keybind
 -- Mode is never opened from here (0.80.0): QuickKeybindFrame:Show() from addon code runs its OnShow tainted, which

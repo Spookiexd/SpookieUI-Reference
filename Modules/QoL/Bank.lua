@@ -968,8 +968,47 @@ local function BankEvents(on)
 	end
 end
 
+-- Who last wrote the bank panel's bank type, read once as the bank opens (report 20261220-022156: right-click on bag
+-- items was blocked for the rest of the session because that field was ours, cause unknown). Kept only when it is
+-- not the game's own: db.bankTaint, the last 9, for the next report.
+local function WatchTaint(when)
+	local panel = BankFrame and BankFrame.BankPanel
+	if not (panel and issecurevariable and db) then return end
+	local secure, by = issecurevariable(panel, "bankType")
+	if secure then return end
+	local list = type(db.bankTaint) == "table" and db.bankTaint or {}
+	db.bankTaint = list
+	list[#list + 1] = { at = time(), when = when, by = tostring(by), combat = InCombatLockdown() and true or false,
+		stack = when == "open" and debugstack and debugstack(2, 12, 0) or nil }
+	while #list > 9 do table.remove(list, 1) end
+end
+
+-- 0.99.607: the block itself, undone. Blizzard's use of a bag item reads that field with the bank closed too
+-- (ContainerFrame.lua: UseContainerItem(..., BankFrame:GetActiveBankType())), and a value an addon wrote makes the game
+-- refuse the use (report 20261220-022156, again 2026-12-23) until a /reload. With the bank closed the field says nothing:
+-- the bank sets it anew each time it opens (BankFrameBaseMixin:OnShow). So it is taken away while closed. A key an addon
+-- set to nil stays marked until Lua rebuilds the table, so harmless empty keys are added until it has, then the game's
+-- own word on it (issecurevariable) is read. true when the field is clean.
+local function CleanBankType()
+	local panel = BankFrame and BankFrame.BankPanel
+	if not (panel and issecurevariable) or BankFrame:IsShown() or InCombatLockdown() then return false end
+	if issecurevariable(panel, "bankType") then return true end
+	WatchTaint("closed")
+	panel.bankType = nil
+	for i = 1, 4096 do
+		if issecurevariable(panel, "bankType") then break end
+		if rawget(panel, -i) == nil then panel[-i] = nil end
+	end
+	local clean = issecurevariable(panel, "bankType") and true or false
+	local list = db and db.bankTaint
+	if type(list) == "table" and list[#list] then list[#list].cleaned = clean end
+	return clean
+end
+
 events:SetScript("OnEvent", Guard(function(_, event, arg1)
 	if event == "BANKFRAME_OPENED" then
+		WatchTaint("open")
+		C_Timer.After(1, Guard(function() WatchTaint("after") end))
 		bankOpen = true
 		BankEvents(true)
 		Snapshot(false)
@@ -977,6 +1016,7 @@ events:SetScript("OnEvent", Guard(function(_, event, arg1)
 	elseif event == "BANKFRAME_CLOSED" then
 		if bankOpen then Snapshot(true) end
 		bankOpen = false
+		C_Timer.After(1, Guard(CleanBankType)) -- the bank's window has gone by then
 		BankEvents(false)
 		if window and window:IsShown() then Render() end
 	elseif event == "PLAYER_REGEN_DISABLED" then
@@ -999,6 +1039,7 @@ local function Refresh(settings)
 		db.tooltipCount = nil
 	end
 	if ns.Owned then Guard(ns.Owned.Refresh)(db) end
+	if ns.ItemSpells then Guard(ns.ItemSpells.Refresh)(db) end -- Unlock and read with a right-click (ItemSpells.lua)
 	events:UnregisterAllEvents()
 	MigrateSnapshots()
 	-- The bag frames are hooked only once the window is on (options audit 2026-10-18: HookScript at login with it off);
@@ -1009,6 +1050,7 @@ local function Refresh(settings)
 		bankOpen = false
 		return
 	end
+	C_Timer.After(2, Guard(CleanBankType)) -- a field marked before or at the login
 	for _, event in ipairs(EVENTS) do
 		-- (combat clears the window's search focus: with the window only)
 		if (event ~= "PLAYER_REGEN_DISABLED" or WindowOn(db)) and (not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(event)) then
@@ -1031,8 +1073,11 @@ ns.RegisterModule(MODULE_ID, {
 		-- Wave 6 (docs/mockups/wave6.html section 4, Owned.lua): item counts across characters in item tooltips.
 		ownedCounts = "all", -- "all" / "this" / "off"
 		ownedBags = true, ownedBank = true, ownedMail = true, ownedWorn = true,
+		itemSpells = true, -- 0.99.554: Comprehension and Pick Lock on a right-click in the bags (Modules/QoL/ItemSpells.lua)
 	},
-	neutral = { bankWindow = false, ownedCounts = "off" },
+	neutral = { bankWindow = false, ownedCounts = "off", itemSpells = false },
+	-- (a new row: on under Quality of life too, whose frozen preset would give it Off's value - the 2026-12-09 rule)
+	qolDefaults = { itemSpells = true },
 	OnEnable = function(settings)
 		-- The Characters rows: one per character known as the session begins (the page is built later).
 		if ns.Owned then Guard(ns.Owned.FillRows)(ns.modules[MODULE_ID].page.characters) end
@@ -1083,6 +1128,10 @@ ns.modules[MODULE_ID].page = {
 			{ key = "ownedWorn", label = "Worn", type = "check", dependsOn = "ownedCounts", dependsOff = "off", enabledIf = CountsOn },
 		} },
 		{ title = "Characters", meta = function() return ns.RealmName() end, metaColor = "muted", options = characterRows },
+		{ title = "Right-click spells", search = "comprehension scroll pick lock lockpick lockbox rogue mage right-click cursor", options = {
+			{ key = "itemSpells", label = "Unlock and read with a right-click", type = "check",
+				tip = "A mage pointing at a scroll that needs Comprehension, or a rogue at a locked box, gets the game's pointer for it. A right-click casts Comprehension or Pick Lock on that item. Not in combat." },
+		} },
 	},
 }
 

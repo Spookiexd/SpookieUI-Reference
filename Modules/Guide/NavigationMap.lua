@@ -15,7 +15,8 @@
 -- thing across draws: a change of its alpha fades over 200 ms), iconAlpha, shadow, tooltip = function(tooltip, data),
 -- card / cardHide (its own frame instead of GameTooltip, a rare's card), titleColor, onClick = function(data) (instead of
 -- the arrow to data.place), onRightClick + rightClickHint, scale (its size against the marker size), keepAspect,
--- rotation, aspect and texCoord, badge / badgeIcon, alpha, desaturate, hoverGlow, number / numberDark (a digit on it),
+-- rotation, aspect and texCoord, badge / badgeIcon, ringIcon (a small round picture in a gold ring in the lower right
+-- corner, a holiday's: Widgets.RingIcon; ringUsed: its SetIcon's used), alpha, desaturate, hoverGlow, number / numberDark (a digit on it),
 -- outerGlow, square, foundDot (a dot of a found thing, FindWorld.lua), alone (never merged or stacked), kind (what it is, for its priority: "exit", "dungeon", "raid", ...), poi = "progress" | "turnin"
 -- (0.99.116: a quest in your log, drawn as Blizzard's own quest pin) and tracked.
 -- Atlases: only ones seen on Forever's client (/spookie atlas <name> checks one); every pin that asks for an atlas
@@ -224,11 +225,13 @@ function Nav.SetLayerShown(key, shown)
 	if layer and layer.setShown then
 		layer.setShown(shown and true or false)
 		Nav.RefreshPins(key)
+	elseif Kit.DB() and Kit.DB().layers then
+		Kit.DB().layers[key] = shown and true or false
+		Nav.RefreshPins(key)
+	else
 		return
 	end
-	if not (Kit.DB() and Kit.DB().layers) then return end
-	Kit.DB().layers[key] = shown and true or false
-	Nav.RefreshPins(key)
+	if Nav.MapSettings and Nav.MapSettings.LayerChanged then Nav.MapSettings.LayerChanged(key) end
 end
 
 -- Markup for an icon inside tooltip text.
@@ -594,6 +597,14 @@ local function SetPinLook(pin, data)
 	elseif pin.badge then
 		pin.badge:Hide()
 	end
+	-- ringIcon (2026-12-16, the holiday quests): made once at 24 and scaled by SizePin; hidden on a pooled pin without one
+	if data.ringIcon then
+		if not pin.ring then pin.ring = ns.Widgets.RingIcon(pin, 24, pin:GetFrameLevel() + 1) end
+		pin.ring:SetIcon(data.ringIcon, data.ringUsed)
+		pin.ring:Show()
+	elseif pin.ring then
+		pin.ring:Hide()
+	end
 	-- number: a digit on the picture (the Sleeping Bag's numbered quest discs), its font sized in whole steps by SizePin
 	-- (never SetScale: that resamples the glyphs).
 	if data.number then
@@ -862,6 +873,15 @@ local function SizePin(pin, ring)
 			pin.badge:SetSize(b, b)
 			pin.badge:SetPoint("CENTER", pin, "BOTTOMRIGHT", P and P.Snap(b * 0.2, px) or b * 0.2, -(P and P.Snap(b * 0.1, px) or b * 0.1))
 		end
+	end
+	if pin.ring and pin.ring:IsShown() then
+		-- 12 across on the 20 "!" of marker size 18, centred on the picture's right edge a little above its foot: the "!" is
+		-- the middle third of its picture, so it is never covered
+		local w = pin:GetWidth()
+		local f = w * 0.6 / 24
+		pin.ring:SetScale(f)
+		pin.ring:ClearAllPoints()
+		pin.ring:SetPoint("CENTER", pin, "BOTTOMRIGHT", 0, w * 0.2 / f)
 	end
 	-- (0.99.514: a found thing's small dot takes the pointer a little outside itself)
 	local slack = pin.dotSize and (pin.sizeScale or 1) < 1 and -3 or 0
@@ -1679,7 +1699,7 @@ end
 
 -- What a pin looks like, as it was last skinned: SetPinLook runs again only when one of these changed.
 local LOOK_FIELDS = { "atlas", "icon", "dot", "scale", "aspect", "keepAspect", "rotation", "desaturate", "iconAlpha", "shadow",
-	"badge", "badgeIcon", "badgeBox", "number", "numberDark", "outerGlow", "outerGlowScale", "outerGlowAlpha", "square", "hoverGlow", "poi", "chip", "round" }
+	"badge", "badgeIcon", "badgeBox", "number", "numberDark", "outerGlow", "outerGlowScale", "outerGlowAlpha", "square", "hoverGlow", "poi", "chip", "round", "ringIcon" }
 local lookVersion = 0 -- up on Nav.RefreshLooks (a setting): everything skinned again
 local function LookKept(pin, data)
 	local snap = pin.lookSnap
@@ -1849,8 +1869,12 @@ end
 local function ByPrio(a, b)
 	local pa, pb = prioOf[a] or PRIO.service, prioOf[b] or PRIO.service
 	if pa ~= pb then return pa < pb end
+	-- (0.99.624, report 20261224-051234: a giver with only low-level quests - data.low, AvailableQuests.lua - stood over
+	-- one with a quest for the character's level, by its name's order: among equals the low one goes after)
+	if (a.low and true or false) ~= (b.low and true or false) then return not a.low end -- (Nav.ByPrio: docs/harness/reports1224.lua)
 	return (keyOf[a] or "") < (keyOf[b] or "")
 end
+Nav.ByPrio = ByPrio
 
 -- The faces and their members: zoomed out, stacks per group (the face its highest member); else every item its own.
 -- An item whose band is not seen at this zoom (0.99.124) is a face of its own that takes no part: before, the zone

@@ -872,6 +872,7 @@ local function DrawMinimap(shared)
 	local v = (shared == true and MM.FrameView) and MM.FrameView() or MM.View()
 	if not v then HideAll() return false end
 	Layer()
+	local Tk = ns.MinimapTick if Tk and Tk.Anchor then Tk.Anchor(layer, v, pins) end -- (where these pins are drawn from: the glide, MinimapTick.lua)
 	used = 0
 	local reach = v.yards * 1.42
 	local yellow = YellowShown(true)

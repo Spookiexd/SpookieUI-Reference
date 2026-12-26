@@ -1101,6 +1101,11 @@ local function Row(index)
 	row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
 	row.name:SetJustifyH("LEFT")
 	row.name:SetWordWrap(false)
+	-- a smart row's "+N more", small and grey under its name (the self-test of 2026-12-18: beside the name it cut
+	-- "Rune of Teleportation  +1 more", 142 for 189)
+	row.more = Font(row, "GameFontDisableSmall")
+	row.more:SetPoint("TOPLEFT", row.name, "BOTTOMLEFT", 0, -1)
+	row.more:SetJustifyH("LEFT")
 	row:SetScript("OnEnter", function(self)
 		local view = self.view
 		if not view then return end
@@ -1176,13 +1181,18 @@ local function DrawRow(row, view, y)
 	row.name:SetFontObject(dim and "GameFontDisable" or "GameFontHighlight")
 	if view.smart then
 		local text = view.name or SMART_TITLE[view.key]
-		if view.more then text = text .. ("  |cffa0a0a0+%d more|r"):format(view.more) end
+		row.more:SetText(view.more and ("+%d more"):format(view.more) or "")
+		row.name:ClearAllPoints()
+		row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, view.more and 6 or 0)
 		if view.none then text = text .. "  |cff808080\194\183 " .. view.none .. "|r" end
 		row.name:SetText(text)
 		row.name:SetPoint("RIGHT", row.tag, "LEFT", -6, 0)
 		row.tag:Show()
 		row.hint:SetText(view.hint or "")
 	else
+		row.more:SetText("")
+		row.name:ClearAllPoints()
+		row.name:SetPoint("LEFT", row.icon, "RIGHT", 10, 0)
 		row.name:SetText(view.name)
 		row.name:SetPoint("RIGHT", row.count, "LEFT", -10, 0)
 		row.tag:Hide()

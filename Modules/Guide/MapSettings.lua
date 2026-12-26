@@ -104,6 +104,10 @@ end
 
 -- (Trainers: 0.99.116's one Yours / All, MS.SetTrainers, went in 0.99.158: each group has its own scope, Places.lua.)
 
+-- SpookieUI Map's own view is the map this session (announced to it at login, MapSurface.lua): the window's place and size
+-- are the game's.
+function MS.OwnView() return rawget(_G, "SpookieUI_MapOwnFrame") == 1 end
+
 -- SpookieUI's merged settings written to OpenMap's (out of combat; again at the next login otherwise).
 function MS.Push()
 	if not MS.Ready() or InCombatLockdown() then return end
@@ -119,7 +123,27 @@ function MS.Push()
 	local mode = MS.Unexplored(settings)
 	local unexplored = mode == "hide" and "hide" or "show"
 	if MS.Get("unexplored") ~= unexplored then MS.Set("unexplored", unexplored) end
-	if MS.Get("zoneLevels") ~= false then MS.Set("zoneLevels", false) end
+	-- (2026-12-16: on SpookieUI Map's own view the zone's name is that map's own label, so its levels are too - SpookieUI's
+	-- beside Blizzard's label, ZoneLevels.lua, lie unseen under it; the page's one Zone levels switch holds for both)
+	local levels = MS.OwnView() and settings.zoneLevels ~= false
+	if MS.Get("zoneLevels") ~= levels then MS.Set("zoneLevels", levels) end
+end
+
+-- What SpookieUI tells the own view, once at login (the bridge, version 5): its zone levels (the new zones are in them),
+-- and whether its own quest pins show - where they are switched off, the map's quest icons stand for the game's, which lie
+-- unseen under it.
+local function Tell()
+	if not MS.OwnView() then return end -- (the usual map keeps OpenMap's own)
+	local spookie = Bridge()
+	if not (spookie and type(spookie.SetLayerCheck) == "function" and type(spookie.SetZoneLevels) == "function") then return end
+	pcall(spookie.SetZoneLevels, ns.Data and ns.Data.ZoneLevels)
+	pcall(spookie.SetLayerCheck, function(key) return Nav.MapWanted() and Nav.LayerShown(key) and true or false end)
+end
+-- A layer was switched on or off on the map (NavigationMap.lua SetLayerShown).
+function MS.LayerChanged(key)
+	if not MS.OwnView() or key ~= "logQuests" and key ~= "availableQuests" then return end
+	local spookie = Bridge()
+	if spookie and type(spookie.LayersChanged) == "function" then pcall(spookie.LayersChanged) end
 end
 
 function MS.VersionLine()
@@ -225,6 +249,7 @@ end
 
 -- MapCompanion.lua's login, with SpookieUI Map loaded.
 function MS.Login()
+	Guard(Tell)()
 	Guard(MS.AddMore)()
 	Guard(MS.Push)()
 end

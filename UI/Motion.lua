@@ -164,6 +164,17 @@ function Motion.Run(owner, slot, duration, delay, step, done, ease, maxStep)
 	return run.record
 end
 
+-- A highlight that moves to another row or picture never travels there (the user 2026-12-17: a glow sliding across far
+-- rows passed behind them and looked clipped): it fades out where it is, moves, and fades in at its new place.
+-- move() places it; frame is what fades. A hop again before it arrived starts from its present alpha.
+function Motion.Hop(owner, slot, frame, move, outTime, inTime)
+	local from = frame:GetAlpha() or 1
+	Motion.Run(owner, slot, outTime or 0.07, 0, function(p) frame:SetAlpha(from * (1 - p)) end, function()
+		move()
+		Motion.Run(owner, slot, inTime or 0.12, 0, function(p) frame:SetAlpha(p) end)
+	end)
+end
+
 -- Stops the owner's running tween in that slot where it is.
 function Motion.Stop(owner, slot)
 	local slots = current[owner]

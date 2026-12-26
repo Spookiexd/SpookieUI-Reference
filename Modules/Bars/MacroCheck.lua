@@ -498,6 +498,8 @@ MC.Occupied = Occupied -- the self-test's guided pass: the panel stands aside wh
 -- The fold button: in the macro window's title bar, left of its X (the window's own corner when it has no X), the same
 -- place open or folded - arrow right: open, arrow left: fold. Away when the place right of the window is taken (icon
 -- picker, another panel) or Macro check is off.
+local TOGGLE_LEVEL = 510 -- Blizzard's close button's (UIPanelCloseButtonNoScripts), over the border's 500
+MC.TOGGLE_LEVEL = TOGGLE_LEVEL
 local function PlaceToggle(room, open)
 	if not toggle then return end
 	if not room then toggle:Hide() return end
@@ -513,6 +515,13 @@ local function PlaceToggle(room, open)
 	else
 		toggle:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -24, 1)
 	end
+	-- 0.99.624 (report 20261224-040024, Macro check on and folded: "..." - no
+	-- arrow in the title bar, and Blizzard's own "Create Macros" text there, shown in the frame record, was not on the
+	-- screenshot either): the window's border with its title bar is a frame of its own at level 500 (NineSlicePanelTemplate,
+	-- SharedUIPanelTemplates.xml), the X at 510 - the arrow stood at the panel's level + 20, under the bar. It takes the
+	-- X's level (510 without one).
+	local level = type(close) == "table" and close.GetFrameLevel and Plain(Call(close.GetFrameLevel, close), "number") or TOGGLE_LEVEL
+	if toggle:GetFrameLevel() ~= level then toggle:SetFrameLevel(level) end
 	toggle.open = open
 	toggle:Show()
 end
@@ -628,7 +637,7 @@ local function Build()
 		if result and #result.fixes > 0 then MC.ShowCopy("Corrected macro - copy it over yours (Ctrl+C)", Lint.ApplyAll(result.text, result.fixes), true) end
 	end))
 	-- The read-only field: what to copy, above the footer; the list makes room while it shows.
-	local copyHolder = CreateFrame("Frame", nil, f, "TooltipBackdropTemplate")
+	local copyHolder = ns.Style.SolidPlate(CreateFrame("Frame", nil, f, "TooltipBackdropTemplate"))
 	copyHolder:SetPoint("BOTTOMLEFT", 6, 28)
 	copyHolder:SetPoint("BOTTOMRIGHT", -6, 28)
 	copyHolder:SetHeight(COPY_H)
@@ -735,7 +744,13 @@ local function Hook()
 	local popup = _G.MacroPopupFrame
 	if popup then
 		popup:HookScript("OnShow", Guard(MC.Update))
-		popup:HookScript("OnHide", Guard(MC.Update))
+		-- (and again a frame later and a moment later: Blizzard's own OnHide resizes the macro window's panel as it runs -
+		-- the self-test of 2026-12-18: Macro check did not come back after the icon picker closed)
+		popup:HookScript("OnHide", Guard(function()
+			MC.Update()
+			C_Timer.After(0, Guard(MC.Update))
+			C_Timer.After(0.2, Guard(MC.Update))
+		end))
 	end
 	if EventRegistry and EventRegistry.RegisterCallback then
 		local function Later() C_Timer.After(0, Guard(MC.Update)) end

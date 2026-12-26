@@ -116,7 +116,7 @@ local function Samples()
 		pet = { text = "Pet missing", color = YELLOW, icon = SpellIcon(class == "WARLOCK" and SUMMON_IMP or CALL_PET) },
 		petHealth = { text = "Pet health low", color = LIGHT_RED, icon = SpellIcon(class == "WARLOCK" and HEALTH_FUNNEL or MEND_PET) },
 		-- Wave 6 (docs/mockups/wave6.html sections 5, 7, 8): restock, bags, consumables, group buffs.
-		restock = { text = "Restock Razor Arrow +3 more", color = GOLD, icon = "Interface\\Icons\\INV_Ammo_Arrow_02" },
+		restock = { text = "Razor Arrow +3 more", color = GOLD, icon = "Interface\\Icons\\INV_Ammo_Arrow_02" },
 		-- 0.77.2 (AmmoUpgrade.lua): the ammo bag no longer fits.
 		ammoBag = { text = "Quiver holds no shot", color = YELLOW, icon = "Interface\\Icons\\INV_Misc_Quiver_01" },
 		bags = { text = "3 bag slots free", color = YELLOW, icon = "Interface\\Icons\\INV_Misc_Bag_07" },

@@ -1,15 +1,18 @@
 -- Profession planner, the window ("Level a profession", docs/mockups/profession-planner/SPEC.md v3 - v4.2, approved
 -- 2026-11-30). Two pages in one ButtonFrameTemplate window, 460 x 560:
---   * Choose: every profession as a card (learned first, not learned grey), icon, name and skill; a profession with a
+--   * Choose: every profession as a card (learned first), icon, name and skill; one not learned opens too - to see its
+--     cost, or to start (with two main professions its route begins with unlearning one); a profession with a
 --     kept route says "Route 8 / 15 - resume" and its card's close drops the route. Click = Plan (or Running at the
 --     kept step).
 --   * Plan: Professions (back), the scan line + Scan; the header box (icon, name, Cheapest / Fastest, Calculate, the
 --     options gear; skill, Target, Sell Vendor / AH); the ledger (Materials, Sales, Trainer, Time, Total); the step list;
 --     the footer (Start route, the step count, "Stop at 297 - save 1,500g" when the end is expensive).
--- The route itself is Route.lua (pure); Running (the widget, the F key, the login prompt) is PlannerRun.lua. A running
--- route is kept per character across logout (the module's record `planner`, [character] = the run).
+-- The route itself is Route.lua (pure), what to do now PlannerDecide.lua (pure); Running (the widget, the F key, the login
+-- prompt) is PlannerRun.lua. A running route is kept per character across logout (the module's record `planner`,
+-- [character] = the run: its steps in rounds, the prices it was planned with, where it stands).
 -- Follows the Recipes window's switch (P.WindowOn): off = nothing built, nothing listened to. Opened by its key
--- binding, /spookie plan, or beside the Auction House when it is open (docked to its right, never its child).
+-- binding, /spookie plan, or beside the Auction House when it is open (docked to its right, never its child). Else it is
+-- a panel beside Blizzard's (UI/PanelSlots.lua) until the player drags it.
 local _, ns = ...
 
 local P = ns.Professions
@@ -17,6 +20,7 @@ local R = ns.ProfessionRoute
 local S = ns.ProfessionSources
 local L = ns.RecipesList
 local D = ns.RecipesDetail
+local E = ns.PlannerDecide
 local Motion = ns.Motion
 local Guard = ns.Guard("professions")
 
@@ -37,8 +41,14 @@ local DAY = 86400
 local frame
 local page = "choose"
 local shown = {}    -- the Plan page: { line, prof, target, plan }
-local options = { prio = "cost", sell = "vendor", buyAll = true, vendor = true, limited = false, ahRecipes = true, owned = true, alts = true, trips = true, stations = false, sounds = true }
-PL.TRIP_MIN = 50000 -- a trip to another city must save 5 gold (the user 2026-12-01; one number, no gold-per-minute sum)
+-- whole (2026-12-16): the whole route bought on the first visit; off = a round at a time (its older name, buyAll, stood on
+-- for everybody and is not read any more). altsMail: "I will mail them" - until it is ticked what your alts hold stays on
+-- the shopping list (alts, its older name, was on by itself: 51 Linen Cloth left out of a list without a word).
+local options = { prio = "cost", sell = "vendor", whole = false, vendor = true, limited = false, ahRecipes = true, owned = true, altsMail = false, trips = true, stations = false, sounds = true }
+-- What a trip to another zone has to save (the user 2026-12-01: 5 gold; one number, no gold-per-minute sum). "..." off: the ten minutes it takes, at what Cheapest counts a minute - never nothing (2026-12-15: sent from the
+-- Undercity to Orgrimmar for Sandpaper).
+PL.TRIP_MIN = 50000
+PL.TRIP_TIME = 10000
 
 local function C(name) return P.COLOR[name] end
 local function Atlas(tex, name, r, g, b, a) return L.SetAtlasOr(tex, name, r or 0, g or 0, b or 0, a or 0) end
@@ -106,12 +116,27 @@ function PL.LearnOption(recipe, skip)
 	return nil
 end
 
--- The Forever station a recipe's craft needs (Data/CraftStations.lua: Tanning Rack, Loom ...), or nil.
-function PL.Station(r)
+-- What a recipe is made at: the name, and whether it stands in the world (Data/CraftStations.lua standing: an Anvil, a Forge,
+-- a Cooking Fire, the Alchemy Lab in Scholomance) or is a station of your own (Tanning Rack, Loom ...). nil: anywhere.
+local standing
+function PL.Needs(spell, out)
 	local data = ns.Data and ns.Data.CraftStations
-	local id = data and data.items and data.items[r.out]
+	if not data then return nil end
+	if not standing then
+		standing = {}
+		for _, focus in pairs(data.standing or {}) do for id in focus.spells:gmatch("%d+") do standing[tonumber(id)] = focus.name end end
+	end
+	if standing[spell] then return standing[spell], true end
+	local id = data.items and data.items[out]
 	local st = id and data.stations and data.stations[id]
-	return st and st.name or nil
+	return st and st.name or nil, false
+end
+-- The station a route takes a recipe only with "Station crafts" ticked for: one of your own, or one that stands in a single
+-- far place - an anvil, a forge and a fire are found everywhere.
+local EVERYWHERE = { Anvil = true, Forge = true, ["Cooking Fire"] = true }
+function PL.Station(r)
+	local name = PL.Needs(r.spell, r.out)
+	return name and not EVERYWHERE[name] and name or nil
 end
 
 -- Where you are now: the zone a trip starts from ({ [zone] = true }).
@@ -132,15 +157,16 @@ function PL.MailCount(id)
 end
 
 -- AH purchases on Forever come by MAIL ("You won an auction for Raw Mithril Head Trout (x11)", report 2026-12-01: three
--- presses bought 33 because the bags never changed). A purchase is pending - owned, on its way - from its success
--- event until the mailbox shows it (PL.MailSeen) or two hours pass. [character].pending[item] = { count, at }.
--- 0.99.417 (the user 2026-12-06, Alchemy 1-275: everything bought twice - the first day's purchases waited in the mail,
--- the route came back 21 hours later, two hours had passed and it bought the same list again, some 20 gold): a purchase
--- stays pending as long as the AH's mail is kept (30 days) - until a mailbox read that saw the whole inbox settles it
--- (PL.MailSeen: what is there then is the truth; a purchase older than MAIL_SETTLE that is not there never came). Two
--- hours, not minutes: the same log's first day opened the mailbox 24 minutes after buying and the read held none of it.
+-- presses bought 33 because the bags never changed). A purchase is pending - owned, on its way - from its success event
+-- until the mailbox shows it: [character].pending[item] = { count (not seen in the mail yet), at, base (the mailbox count
+-- then), bag (bags and bank then) }. It is kept as long as the AH's mail is (30 days; 0.99.417, Alchemy 1-275: everything
+-- bought twice after a night's break). PL.MailSeen settles it at every mailbox read: units over the base have come; with
+-- the whole inbox read, units that stand in the bags since were taken while nobody listened, and a purchase older than
+-- MAIL_SETTLE that is neither never came (the same log opened the mailbox 24 minutes after buying and the read held none
+-- of it: half an hour. It was two hours, and 30 Rough Stone taken out by hand counted as owned for the rest of the run
+-- of 2026-12-15: "Make 3 Rough Blasting Powder" with no stone anywhere).
 local PENDING_TTL = 30 * 24 * 3600
-PL.MAIL_SETTLE = 7200
+PL.MAIL_SETTLE = 1800
 local function Pending()
 	local all = P.Record("plannerMail")
 	local mine = all[CharKey()]
@@ -148,32 +174,64 @@ local function Pending()
 	if type(mine.pending) ~= "table" then mine.pending = {} end
 	return mine.pending
 end
--- Each pending entry keeps the mailbox count seen when it was bought (base): only what the mailbox shows OVER that
--- base has arrived (review 2026-12-01: 11 old Trout in the mail and 11 new ones bought are 22, not 11).
+-- (the mailbox count when it was bought, base: only what the mailbox shows OVER it has arrived - review 2026-12-01: 11
+-- old Trout in the mail and 11 new ones bought are 22, not 11)
 function PL.AddPending(id, count)
 	local p = Pending()
 	local e = p[id]
 	if e and GetServerTime() - (e.at or 0) < PENDING_TTL then e.count, e.at = e.count + count, GetServerTime()
-	else p[id] = { count = count, at = GetServerTime(), base = PL.MailCount(id) } end
+	else e = { count = count, at = GetServerTime(), base = PL.MailCount(id), bag = PL.BagCount(id) } p[id] = e end
+	-- (each purchase comes as its own letter: 10 and 30 are stacks of 10, 20 and 10)
+	e.lots = type(e.lots) == "table" and e.lots or {}
+	e.lots[#e.lots + 1] = count
 end
 -- What is bought and not yet seen in the mailbox.
 function PL.PendingCount(id)
 	local e = Pending()[id]
 	if not e then return 0 end
 	if GetServerTime() - (e.at or 0) >= PENDING_TTL then Pending()[id] = nil return 0 end
-	local arrived = math.max(0, PL.MailCount(id) - (e.base or 0))
-	return math.max(0, (e.count or 0) - arrived)
+	return math.max(0, (e.count or 0) - math.max(0, PL.MailCount(id) - (e.base or 0)))
 end
--- The mailbox was read: a purchase whose whole count shows over its base has arrived. whole: the read saw every letter
--- (the inbox holds no more than it shows) - then a purchase older than MAIL_SETTLE is settled either way: its items are
--- in the counts, or it never came.
+-- The mailbox was read (counts). whole: the read saw every letter (the inbox holds no more than it shows).
 function PL.MailSeen(counts, whole)
 	local p = Pending()
 	local now = GetServerTime()
 	for id, e in pairs(p) do
-		if (counts[id] or 0) - (e.base or 0) >= (e.count or 0) then p[id] = nil
-		elseif whole and now - (e.at or 0) >= PL.MAIL_SETTLE then p[id] = nil end
+		local there = counts[id] or 0
+		local came = math.max(0, there - (e.base or 0))
+		e.count, e.base = (e.count or 0) - came, there
+		while came > 0 and type(e.lots) == "table" and e.lots[1] do
+			local n = math.min(came, e.lots[1])
+			came, e.lots[1] = came - n, e.lots[1] - n
+			if e.lots[1] <= 0 then table.remove(e.lots, 1) end
+		end
+		if e.count <= 0 then p[id] = nil
+		elseif whole and (now - (e.at or 0) >= PL.MAIL_SETTLE or (e.bag and PL.BagCount(id) - e.bag >= e.count)) then p[id] = nil end
 	end
+end
+-- The mail's attachments, as the last mailbox read kept them (PlannerRun.lua ReadMail: "item:count,..." in the inbox's
+-- order), then what is on its way, as it will come: whole stacks and the rest. { { item, count }, ... }
+function PL.Parcels()
+	local out = {}
+	local mine = P.Record("plannerMail")[CharKey()]
+	if type(mine) ~= "table" then return out end
+	if type(mine.parcels) == "string" then
+		for id, n in mine.parcels:gmatch("(%d+):(%d+)") do out[#out + 1] = { tonumber(id), tonumber(n) } end
+	else for id, n in pairs(mine) do if type(id) == "number" and type(n) == "number" and n > 0 then out[#out + 1] = { id, n } end end end
+	for id, e in pairs(type(mine.pending) == "table" and mine.pending or {}) do
+		local left, item = PL.PendingCount(id), R.Item(id)
+		local stack = math.max(1, item and item.stack or 1)
+		local lots = type(e.lots) == "table" and e.lots or {}
+		for i = 1, #lots + 1 do
+			local lot = math.min(left, lots[i] or left)
+			left = left - lot
+			while lot > 0 do
+				out[#out + 1] = { id, math.min(lot, stack) }
+				lot = lot - stack
+			end
+		end
+	end
+	return out
 end
 -- In the mailbox, plus what is still on its way there.
 function PL.InMail(id) return PL.MailCount(id) + PL.PendingCount(id) end
@@ -209,29 +267,26 @@ function PL.AltCount(id)
 	return n
 end
 
--- The route's count of what you own: yours, and with alts on what your alts hold too (memoized for one calculation:
--- Route.lua asks for each reagent many times).
+-- The route's count of what you own: yours, and once you said you will mail it what your alts hold too (memoized for one
+-- calculation: Route.lua asks for each reagent many times).
 function PL.OwnedWithAlts(alts)
-	if not alts then return PL.Owned end
 	local memo = {}
 	return function(id)
 		local hit = memo[id]
 		if not hit then
-			hit = PL.Owned(id) + PL.AltCount(id)
+			hit = PL.Owned(id) + (alts and PL.AltCount(id) or 0)
 			memo[id] = hit
 		end
 		return hit
 	end
 end
 
--- What to mail from your alts for a route: { alts = { { name, class, items = { { id, n } } } }, total } - each item
--- the route needs (the run's own count, PlannerRun.lua RUN.RouteNeed) beyond what you own, taken from the alts that
--- hold most first.
+-- What your alts could mail for a route: { alts = { { name, class, items = { { id, n } } } }, total } - each item the route
+-- needs (PlannerDecide.lua E.RouteNeed) beyond what you own, taken from the alts that hold most first.
 function PL.AltSend(line, steps)
 	local out = { alts = {}, total = 0 }
-	local RUNM = ns.PlannerRun
-	if not (options.owned and options.alts ~= false and RUNM and RUNM.RouteNeed and steps and #steps > 0) then return out end
-	local need, order = RUNM.RouteNeed({ line = line, steps = steps, cur = 1 })
+	if not (options.owned and steps and #steps > 0) then return out end
+	local need, order = E.RouteNeed(line, steps, function(st) return ns.PlannerRun and ns.PlannerRun.QuestNeed(line, st) end)
 	local byName = {}
 	for _, id in ipairs(order or {}) do
 		local short = (need[id] or 0) - PL.Owned(id)
@@ -295,7 +350,8 @@ end
 -- the profession window was ever opened (plantest 2026-12-01: Elixir of Minor Defense stood as "Learn" with nowhere to go).
 function PL.KnownRecipe(recipe)
 	if not recipe then return false end
-	if P.IsLearned(recipe) then return true end
+	-- (the read list outlives a profession you unlearned: its recipes are gone with it)
+	if P.IsLearned(recipe) and P.MyProfession(recipe.line) then return true end
 	-- (the client's own mark, SkillLineAbility AcquireMethod 1 - the B token: 2026-12-03, a new Forever recipe with no
 	-- source known, Centaur Hoofwarmers, counted as learned with the profession and made a 1-75 route of it)
 	return recipe.basic == true
@@ -316,6 +372,53 @@ end
 -- slices of SLICE_MS, one a frame (a coroutine that yields between skill points). PL.calcSync: in one go (the harness,
 -- /probe plantest's window and running parts).
 local SLICE_MS = 12
+
+-- Where things are, for the route's choice (Route.lua opts.zonesOf, cities, base): the zones of your side where a trainer
+-- set, a vendor or a rank's trainers stand; the cities with an Auction House; the city the route's errands are done in -
+-- where you are when it teaches the profession, else the nearest that does.
+PL.CITIES = { H = { Orgrimmar = true, Undercity = true, ["Thunder Bluff"] = true }, A = { ["Stormwind City"] = true, Ironforge = true, Darnassus = true } }
+local zoneMemo = {}
+local function ZonesOf(line)
+	local side = ns.MySide and ns.MySide() or "H"
+	return function(kind, id)
+		local set = kind == "rank" and (id[7] or 0) or id
+		local key = ("%s:%s:%s:%s"):format(side, kind == "vendor" and "v" or "t", tostring(set), set == 0 and (line .. ":" .. tostring(id[1])) or "")
+		local zones = zoneMemo[key]
+		if not zones then
+			zones = {}
+			if kind == "rank" and set == 0 then
+				-- (a rank no city trainer teaches: its own NPC, or a book you read anywhere)
+				local npc = ns.PlannerRun and ns.PlannerRun.SpecialRank and ns.PlannerRun.SpecialRank(line, id[1])
+				if npc and npc.zone then zones[npc.zone] = true end
+			else
+				for _, entry in ipairs(kind == "vendor" and { id } or P.TrainerSet(set)) do
+					local npc = P.Npc(entry)
+					if npc and npc.zone and S.SideOK(npc, side) then zones[npc.zone] = true end
+				end
+			end
+			zoneMemo[key] = zones
+		end
+		return zones
+	end
+end
+function PL.Base(line)
+	local side = ns.MySide and ns.MySide() or "H"
+	local cities, here = PL.CITIES[side] or {}, next(PL.Here())
+	local trainers, teaches = {}, {}
+	for _, rank in ipairs(P.Ranks(line)) do
+		for _, entry in ipairs(P.TrainerSet(rank.set or 0)) do
+			local npc = P.Npc(entry)
+			if npc and npc.zone and cities[npc.zone] and S.SideOK(npc, side) then
+				teaches[npc.zone] = true
+				trainers[#trainers + 1] = npc
+			end
+		end
+	end
+	if here and (teaches[here] or not trainers[1]) then return here end
+	local near = S.Nearest(trainers, { side = side })[1]
+	return near and near.zone or here or "home"
+end
+
 PL.soldOut = {} -- [recipe spell] = { [vendor npc id] = true }: seen without the pattern this session
 PL.ahLeft = {} -- [item] = units the AH listed at the route's last search of it (PlannerRun.lua RUN.AhLeft); a scan clears it
 local function PlanOpts(line, from, to, cap, opts)
@@ -339,21 +442,14 @@ local function PlanOpts(line, from, to, cap, opts)
 			if price and at and last and at < last - 60 then return nil end
 			return price
 		end,
-		owned = opts.owned and PL.OwnedWithAlts(opts.alts ~= false) or nil,
+		owned = opts.owned and PL.OwnedWithAlts(opts.altsMail) or nil,
 		known = Known,
 		smelt = PL.Smelt(line),
-		-- where a recipe not known yet is learned: its best source's zone (a trainer or a vendor; the AH needs no trip)
-		placeOf = function(r)
-			local recipe = P.Recipe(r.spell)
-			if not recipe or PL.KnownRecipe(recipe) then return nil end
-			local how = PL.LearnOption(recipe)
-			if not (how and how.npc) then return nil end
-			return how.npc.zone or how.npc.name
-		end,
-		home = PL.Here(),
+		level = P.Level(),
+		zonesOf = ZonesOf(line), cities = PL.CITIES[ns.MySide and ns.MySide() or "H"], base = PL.Base(line),
 		station = PL.Station,
 		stations = opts.stations,
-		tripMin = opts.trips ~= false and PL.TRIP_MIN or 0,
+		tripMin = opts.trips ~= false and PL.TRIP_MIN or PL.TRIP_TIME,
 	}
 end
 
@@ -365,7 +461,7 @@ function PL.LearnOnly(line)
 	local rank = P.Ranks(line)[1]
 	if not rank then return nil end
 	local cost = rank.cost or 0
-	return { steps = { { kind = "train", at = 1, name = rank.name, cost = cost } }, reached = 1,
+	return { steps = { { kind = "train", at = 1, name = rank.name, cost = cost, cap = rank.cap } }, reached = 1,
 		totals = { materials = 0, sales = 0, trainer = cost, seconds = 0, net = -cost, crafts = 0 } }
 end
 
@@ -401,11 +497,40 @@ end
 -- a replan of the running route drop the page's calculation without a word: the page said "Calculating..." for good
 -- (the user 2026-12-03: "...").
 PL.calcGen = {}
+
+-- Cheapest picks its recipes by what they bring at a vendor (Route.lua: the AH never picks), and shows the total of the Sell
+-- choice. With Sell: AH that let Fastest show less gold and less time (the user 2026-12-21, reports 031358/031413: Cheapest
+-- 1 h 21 min and -33g, Fastest 14 min and -28g). Fastest's route is the one shown then: as much skill, no more gold
+-- spent and no more time.
+function PL.Beats(fast, cost)
+	if not (fast and cost and fast.totals and cost.totals) then return false end
+	local f, c = fast.totals, cost.totals
+	if (fast.reached or 0) < (cost.reached or 0) then return false end
+	if (f.net or 0) < (c.net or 0) or (f.seconds or 0) > (c.seconds or 0) then return false end
+	return (f.net or 0) > (c.net or 0) or (f.seconds or 0) < (c.seconds or 0)
+end
+local function FastOpts(opts) return setmetatable({ prio = "fast" }, { __index = opts or options }) end
+local function Cheapest(opts, kind) return kind == "page" and (opts or options).prio ~= "fast" and not (opts and opts.keep) end
+
 function PL.CalculateAsync(line, from, to, cap, opts, done, kind)
-	if PL.calcSync then done((PL.Calculate(line, from, to, cap, opts))) return end
 	kind = kind or "page"
+	local myGen -- (this page calculation's number: a newer one drops its Fastest check too)
+	if Cheapest(opts, kind) then
+		local inner = done
+		done = function(plan)
+			if not plan then inner(plan) return end
+			local function Pick(fast)
+				if myGen and myGen ~= PL.calcGen[kind] then return end
+				if PL.Beats(fast, plan) then fast.fromFastest = true inner(fast) else inner(plan) end
+			end
+			if PL.calcSync then Pick((PL.Calculate(line, from, to, cap, FastOpts(opts)))) return end
+			PL.CalculateAsync(line, from, to, cap, FastOpts(opts), Pick, "pageFast")
+		end
+	end
+	if PL.calcSync then done((PL.Calculate(line, from, to, cap, opts))) return end
 	PL.calcGen[kind] = (PL.calcGen[kind] or 0) + 1
 	local gen = PL.calcGen[kind]
+	myGen = gen
 	local c = PL.NewCalc(line, from, to, cap, opts)
 	local function Step()
 		if gen ~= PL.calcGen[kind] then return end
@@ -425,27 +550,20 @@ function PL.Pack(plan)
 	local out = {}
 	for _, st in ipairs(plan.steps) do
 		if st.kind == "train" then
-			out[#out + 1] = { kind = "train", at = st.at, name = st.name, cost = st.cost }
+			out[#out + 1] = { kind = "train", at = st.at, name = st.name, cost = st.cost, cap = st.cap, level = st.level, place = st.place, round = st.round }
 		elseif st.kind == "craft" then
 			out[#out + 1] = { kind = "craft", from = st.from, to = st.to, spell = st.r.spell, out = st.r.out, name = st.name,
 				crafts = st.crafts, materials = st.materials, sales = st.sales, learn = st.learn, seconds = st.seconds,
-				short = st.short, expensive = st.expensive, make = st.make, greenAt = st.greenAt, greenPoints = st.greenPoints, greenPick = st.greenPick, var = st.var }
+				short = st.short, expensive = st.expensive, make = st.make, greenAt = st.greenAt, greenPoints = st.greenPoints, greenPick = st.greenPick, round = st.round, how = st.how, place = st.place }
 		end
 	end
 	return out
 end
 
 -- The recipe of a saved step, from the data (reagents, yields).
-local stepRecipes = {} -- line -> spell -> recipe (R.Recipes parses every string: once a line)
 function PL.StepRecipe(line, st)
 	if not st or st.kind ~= "craft" then return nil end
-	local bySpell = stepRecipes[line]
-	if not bySpell then
-		bySpell = {}
-		for _, r in ipairs(R.Recipes(line)) do bySpell[r.spell] = r end
-		stepRecipes[line] = bySpell
-	end
-	return bySpell[st.spell]
+	return E.Recipe(line, st.spell)
 end
 
 function PL.Profession(line)
@@ -596,12 +714,17 @@ function PL.Dock(animate)
 	Motion.Run(frame, "dock", 0.25, 0, function(t) Put(fromX + (x - fromX) * t, fromY + (y - fromY) * t) end, function() Put(x, y) end)
 end
 
-local function Place()
-	frame:ClearAllPoints()
-	if DockPoint() then PL.Dock(false) return end
-	frame.docked = false
+local function DraggedTo()
 	local db = P.DB()
-	local p = db and type(db.plannerPoint) == "table" and db.plannerPoint
+	return db and type(db.plannerPoint) == "table" and db.plannerPoint or nil
+end
+
+local function Place()
+	if DockPoint() then frame:ClearAllPoints() PL.Dock(false) return end
+	frame.docked = false
+	if ns.PanelSlots.Place(frame) then return end -- in its panel slot (never dragged)
+	frame:ClearAllPoints()
+	local p = DraggedTo()
 	if p then frame:SetPoint(p[1], UIParent, p[2], p[3], p[4])
 	else frame:SetPoint("CENTER", UIParent, "CENTER", 0, 40) end
 end
@@ -648,6 +771,17 @@ local function Build()
 		Play("IG_CHARACTER_INFO_CLOSE")
 		if PL.options then PL.options:Hide() end
 	end)
+	-- A panel beside Blizzard's windows (report 20261215-030734: "..."), after the scripts above (its hooks would go with a later SetScript). Beside the Auction House it keeps
+	-- its own place (PL.Dock).
+	ns.PanelSlots.Add(f, {
+		key = "planner",
+		managed = function() return not (f.docked or DraggedTo() or DockPoint()) end,
+		forget = function()
+			local db = P.DB()
+			if not db then return false end
+			db.plannerPoint = nil
+		end,
+	})
 	if f.Inset then
 		f.Inset:ClearAllPoints()
 		f.Inset:SetPoint("TOPLEFT", 10, -INSET_Y)
@@ -675,7 +809,7 @@ local function Build()
 		if event == "SKILL_LINES_CHANGED" then
 			-- a profession learned or unlearned: Choose fades the cards that changed; Plan shows the new skill
 			if page == "choose" then PL.ChooseChanged()
-			elseif shown.line then shown.prof = PL.Profession(shown.line) or shown.prof PL.DrawHead() end
+			elseif shown.line then shown.prof = PL.Profession(shown.line) or shown.prof PL.DrawHead() PL.DrawSteps() end
 			return
 		end
 		PL.ScanTick() -- the Scan button follows the Auction House
@@ -715,6 +849,10 @@ function PL.FreeSlot()
 	local n = 0
 	for _, prof in ipairs(P.MyProfessions()) do if MAIN[prof.line] then n = n + 1 end end
 	return n < 2
+end
+-- A main profession not learned, and no slot for it: one has to be unlearned first.
+function PL.NeedsSlot(line)
+	return MAIN[line] == true and not P.MyProfession(line) and not PL.FreeSlot()
 end
 
 function BuildChoose(c)
@@ -778,20 +916,19 @@ function BuildChoose(c)
 	end
 end
 
--- The cards in order (learned first, then ORDER's order): { line, info, mine, canLearn, sig }. sig: what the card
+-- The cards in order (learned first, then ORDER's order): { line, info, mine, needsSlot, sig }. sig: what the card
 -- shows, so a change of professions finds the cards that changed (PL.ChooseChanged).
 local function ChooseList()
 	local list = {}
-	local free = PL.FreeSlot()
 	for i, line in ipairs(ORDER) do
 		local info = P.LineInfo(line)
 		if info then
 			local mine = P.MyProfession(line)
-			-- not learned and room for it: open - its route starts at the trainer (Apprentice). A gathering one too (report
-			-- 20261205-014828: "I should still be able to learn these two??"): its route is the trainer alone
-			local canLearn = not mine and (SECONDARY[line] or free) and true or false
-			list[#list + 1] = { line = line, info = info, mine = mine, canLearn = canLearn, order = i,
-				sig = ("%d:%s:%s"):format(line, mine and ((mine.skill or 0) .. "/" .. (mine.cap or 0)) or "-", tostring(canLearn)) }
+			-- not learned: open - its route starts at the trainer (Apprentice), or with unlearning another one. A gathering
+			-- one too (report 20261205-014828: "..."): its route is the trainer alone
+			local needsSlot = PL.NeedsSlot(line)
+			list[#list + 1] = { line = line, info = info, mine = mine, needsSlot = needsSlot, order = i,
+				sig = ("%d:%s:%s"):format(line, mine and ((mine.skill or 0) .. "/" .. (mine.cap or 0)) or "-", tostring(needsSlot)) }
 		end
 	end
 	table.sort(list, function(a, b)
@@ -851,8 +988,9 @@ function DrawChoose()
 			card.active:SetShown(hasRun and true or false)
 			card.leave:SetShown(hasRun and true or false)
 			card.disabled, card.why = false, nil
-			if e.canLearn then
-				card.why = e.info.gathering and "Not learned. The route takes you to a trainer; the skill then comes from gathering."
+			if not e.mine then
+				card.why = e.needsSlot and "Not learned, and you have two professions. Look at the cost here; a route starts with unlearning one."
+					or e.info.gathering and "Not learned. The route takes you to a trainer; the skill then comes from gathering."
 					or "Not learned. The route starts at a trainer."
 				card.icon:SetDesaturated(false)
 				local n = C("NORMAL")
@@ -860,16 +998,7 @@ function DrawChoose()
 				local g = C("DISABLED")
 				card.skill:SetText("Not learned")
 				card.skill:SetTextColor(g[1], g[2], g[3])
-				card.status:SetText(hasRun and ("Route %d / %d - resume"):format(run.cur or 1, #run.steps) or "Learn")
-			elseif not e.mine then
-				card.disabled = true
-				card.why = not SECONDARY[e.line] and "Not learned. You have two professions already." or "Not learned"
-				card.icon:SetDesaturated(true)
-				local g = C("DISABLED")
-				card.name:SetTextColor(g[1], g[2], g[3])
-				card.skill:SetText("Not learned")
-				card.skill:SetTextColor(g[1], g[2], g[3])
-				card.status:SetText("")
+				card.status:SetText(hasRun and ("Route %d / %d - resume"):format(run.cur or 1, #run.steps) or e.needsSlot and "See cost" or "Learn")
 			else
 				card.icon:SetDesaturated(false)
 				local n = C("NORMAL")
@@ -1017,8 +1146,8 @@ function BuildPlan(p)
 	head.name:SetPoint("LEFT", head, "TOPLEFT", 62, -20)
 	head.cheap = Radio(head, "Cheapest", function() PL.SetOption("prio", "cost") end)
 	head.fast = Radio(head, "Fastest", function() PL.SetOption("prio", "fast") end)
-	Tip(head.cheap, function(tt) tt:SetText("Cheapest") tt:AddLine("The lowest gold to your target. Time only breaks ties.", 1, 1, 1, true) end)
-	Tip(head.fast, function(tt) tt:SetText("Fastest") tt:AddLine("The fewest crafts and trips. Gold only breaks ties.", 1, 1, 1, true) end)
+	Tip(head.cheap, function(tt) tt:SetText("Cheapest") tt:AddLine("The lowest gold to your target. A few silver more where that saves a walk.", 1, 1, 1, true) tt:AddLine("When the fastest route costs less and takes less time, that route is shown.", 1, 1, 1, true) end)
+	Tip(head.fast, function(tt) tt:SetText("Fastest") tt:AddLine("The least time, errands counted. A minute is worth 5 gold.", 1, 1, 1, true) end)
 	head.gear = CreateFrame("Button", nil, head)
 	head.gear:SetSize(24, 24)
 	head.gear:SetPoint("RIGHT", head, "TOPRIGHT", -8, -20)
@@ -1127,8 +1256,8 @@ function BuildPlan(p)
 	end))
 	Tip(p.stop, function(tt, self)
 		if self.alts then
-			tt:SetText("Mail from your alts")
-			tt:AddLine("Send these to this character before you start, and the route will not buy them:", 1, 1, 1, true)
+			tt:SetText(options.altsMail and "Mail from your alts" or "On your alts")
+			tt:AddLine(options.altsMail and "The route counts on these: mail them to this character." or "The route buys these too. Tick \"I will mail my alts' items\" and it will not:", 1, 1, 1, true)
 			for _, alt in ipairs(self.alts.alts) do
 				local color = alt.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[alt.class]
 				tt:AddLine(" ")
@@ -1140,19 +1269,12 @@ function BuildPlan(p)
 				end
 			end
 			tt:AddLine(" ")
-			tt:AddLine("Route options: Use your alts' items", C("DISABLED")[1], C("DISABLED")[2], C("DISABLED")[3])
+			tt:AddLine("Route options: I will mail my alts' items", C("DISABLED")[1], C("DISABLED")[2], C("DISABLED")[3])
 			return
 		end
 		if self.green then
 			tt:SetText("Green points")
 			tt:AddLine("At these skills no orange or yellow recipe gives a point, so a green one is used. A green craft does not always give a point.", 1, 1, 1, true)
-			return
-		end
-		if self.skipped then
-			tt:SetText("Trips skipped")
-			tt:AddLine("Each would have saved less than " .. P.CoinShort(PL.TRIP_MIN) .. ":", 1, 1, 1, true)
-			for _, s in ipairs(self.skipped) do tt:AddDoubleLine(s.name .. " (" .. tostring(s.place) .. ")", P.CoinShort(math.floor(s.saves + 0.5)), 1, 1, 1, 1, 1, 1) end
-			tt:AddLine("Route options: Skip small trips", C("DISABLED")[1], C("DISABLED")[2], C("DISABLED")[3])
 			return
 		end
 		tt:SetText("The last points are expensive")
@@ -1175,8 +1297,23 @@ PL.ScanState = ScanState
 -- What the plan's main button does now: "start"; "scan" (prices old, a scan can run here); "scanning"; "needah"
 -- (prices old, the Auction House closed). The game's 15 minutes running: "start" - no scan can be made, the route
 -- asks for one when it can (PlannerRun.lua run.scanFirst).
+-- Everything the plan's route needs is in your bags or on its way (report 20261219-023633, the user: "..."):
+-- old prices change nothing then.
+function PL.HaveAll(line, plan)
+	if not (plan and E and E.RouteNeed and PL.Pack) then return false end
+	local ok, steps = pcall(PL.Pack, plan)
+	if not (ok and type(steps) == "table" and #steps > 0) then return false end
+	local okN, need, order = pcall(E.RouteNeed, line, steps, function(st) return ns.PlannerRun and ns.PlannerRun.QuestNeed(line, st) end)
+	if not (okN and type(need) == "table") then return false end
+	for _, id in ipairs(order or {}) do
+		if (need[id] or 0) > PL.Owned(id) then return false end
+	end
+	return true
+end
+
 function PL.StartMode()
 	if PL.LearnOnly(shown.line) or ScanState() == "fresh" then return "start" end
+	if PL.HaveAll(shown.line, shown.plan) then return "start" end
 	local Sc = ns.AuctionScan
 	if not (Sc and Sc.Start) then return "start" end
 	if Sc.state and Sc.state ~= "idle" then return "scanning" end
@@ -1246,6 +1383,8 @@ function PL.OpenPlan(line, fromCard)
 	local nxt = P.NextRank(line, prof.cap)
 	shown.target = math.min(300, math.max((prof.skill or 0) + 1, prof.cap or 75))
 	if (prof.skill or 0) >= (prof.cap or 0) and nxt then shown.target = math.min(300, nxt.cap or shown.target) end
+	-- another profession to be given up for it: what the whole way costs is the question
+	if PL.NeedsSlot(line) then shown.target = 300 end
 	PL.ShowPage("plan", fromCard)
 	if PL.LastScan() or PL.LearnOnly(line) then PL.Recalculate() end
 end
@@ -1398,7 +1537,7 @@ function PL.StepText(line, st, prof)
 		return trainer and (trainer.name .. (trainer.zone and (", " .. trainer.zone) or "")) or "A trainer", nil
 	end
 	local parts = { ("x%d"):format(st.crafts or 0), Minutes(st.seconds or 0) }
-	local station = PL.Station({ out = st.out })
+	local station = PL.Station({ spell = st.spell, out = st.out })
 	if station then parts[#parts + 1] = "at a " .. station end
 	local first, firstLong
 	if (st.learn or 0) > 0 or not Known(st.spell) then
@@ -1424,7 +1563,9 @@ end
 function PL.DrawSteps()
 	local list = frame.plan.list
 	local steps, cur, running = Steps()
-	list.count = steps and #steps or 0
+	-- no room for this profession: unlearning one is the first row (the route's first errand, not one of its steps)
+	local lead = steps and #steps > 0 and PL.NeedsSlot(shown.line) and 1 or 0
+	list.count = steps and #steps + lead or 0
 	list.empty:SetShown(not steps or #steps == 0)
 	if not steps then
 		list.empty:SetText("")
@@ -1435,12 +1576,29 @@ function PL.DrawSteps()
 	local visible = math.floor(LIST.h / ROW_PITCH)
 	list.offset = math.min(list.offset, math.max(0, list.count - visible))
 	for i, row in ipairs(list.rows) do
-		local index = i + list.offset
+		local index = i + list.offset - lead
 		local st = steps and steps[index]
-		if not st then row:Hide() else
+		if lead == 1 and index == 0 then
+			local n, h = C("NORMAL"), C("HIGHLIGHT")
+			row:Show()
+			row.active:SetShown(running)
+			row.range:SetText("")
+			row.icon:SetTexture("Interface\\Icons\\INV_Misc_Book_09")
+			row.icon:SetDesaturated(false)
+			row.name:SetText("Unlearn a profession")
+			row.name:SetTextColor(n[1], n[2], n[3])
+			row.item = nil
+			row.line2:SetText("You have two. Unlearn one in your Professions window")
+			row.line2:SetTextColor(h[1], h[2], h[3])
+			row.cost:SetText("")
+			row.fill = function(tt)
+				tt:SetText("Unlearn a profession")
+				tt:AddLine("Its skill and recipes are lost. You choose which one; the route goes on by itself when it is done.", 1, 1, 1, true)
+			end
+		elseif not st then row:Hide() else
 			row:Show()
 			local done = running and index < cur
-			local isCur = running and index == cur
+			local isCur = running and lead == 0 and index == cur
 			row.active:SetShown(isCur)
 			local n, h, g = C("NORMAL"), C("HIGHLIGHT"), C("DISABLED")
 			if st.kind == "train" then
@@ -1556,7 +1714,7 @@ function PL.DrawFooter()
 	end
 	p.count:SetText(steps and (CountSteps(steps) .. " steps") or "")
 	local plan = shown.plan
-	p.stop.skipped, p.stop.green, p.stop.alts = nil, nil, nil
+	p.stop.green, p.stop.alts = nil, nil
 	local send = not runningHere and plan and PL.AltSend(shown.line, steps)
 	if not runningHere and plan and plan.stopAt and plan.stopSaves and plan.stopSaves > 0 then
 		p.stop.at, p.stop.saves = plan.stopAt, plan.stopSaves
@@ -1567,21 +1725,12 @@ function PL.DrawFooter()
 	elseif send and send.total > 0 then
 		-- (the user 2026-12-08: suggest mailing over what your alts hold)
 		p.stop.at, p.stop.alts = nil, send
-		p.stop.text:SetText(("|TInterface\\Icons\\INV_Letter_15:14|t Mail from your alts: %d item%s"):format(send.total, send.total == 1 and "" or "s"))
+		p.stop.text:SetText(("|TInterface\\Icons\\INV_Letter_15:14|t %s: %d item%s"):format(options.altsMail and "Mail from your alts" or "On your alts", send.total, send.total == 1 and "" or "s"))
 		local gr = C("GREEN")
 		p.stop.text:SetTextColor(gr[1], gr[2], gr[3])
 		p.stop:Show()
-	elseif not runningHere and plan and plan.skipped and #plan.skipped > 0 then
-		local total = 0
-		for _, s in ipairs(plan.skipped) do total = total + s.saves end
-		p.stop.at, p.stop.skipped = nil, plan.skipped
-		p.stop.text:SetText(("%d trip%s skipped - %s"):format(#plan.skipped, #plan.skipped == 1 and "" or "s", P.CoinShort(total)))
-		local g = C("DISABLED")
-		p.stop.text:SetTextColor(g[1], g[2], g[3])
-		p.stop:Show()
 	elseif not runningHere and plan and plan.greenForced then
-		-- Green recipes off, yet green points where nothing else gives one (as Crafter's Journal says it)
-		p.stop.at, p.stop.skipped, p.stop.green = nil, nil, true
+		p.stop.at, p.stop.green = nil, true
 		p.stop.text:SetText(("%d green point%s - no other recipe there"):format(plan.greenForced, plan.greenForced == 1 and "" or "s"))
 		local g = C("DISABLED")
 		p.stop.text:SetTextColor(g[1], g[2], g[3])
@@ -1613,8 +1762,8 @@ end
 --------------------------------------------------------------------------------
 
 local OPTION_ROWS = {
-	{ key = "buyAll", label = "Buy it all at the start", icon = "Interface\\Icons\\INV_Misc_Bag_10",
-		tip = "Ticked: the first Auction House visit buys the materials and recipes for the whole route. Unticked: a round for each step - less gold tied up at once, more visits." },
+	{ key = "whole", label = "Buy the whole route now", icon = "Interface\\Icons\\INV_Misc_Bag_10",
+		tip = "Ticked: the first Auction House visit buys for every round. Unticked: one round at a time, up to the next rank - stop early and little is left over." },
 	{ key = "vendor", label = "Vendor recipes", icon = "Interface\\Icons\\INV_Scroll_03",
 		tip = "Recipes a vendor sells somewhere in the world." },
 	{ key = "limited", label = "Limited stock", icon = "Interface\\Icons\\INV_Scroll_05",
@@ -1623,21 +1772,34 @@ local OPTION_ROWS = {
 		tip = "Recipes for sale on the Auction House, at your last scan's price." },
 	{ key = "owned", label = "Use what you own", icon = "Interface\\Icons\\INV_Misc_Bag_08",
 		tip = "Bags, bank and your last mailbox visit are used before anything is bought. What you own counts at what it would sell for (as Sell says), not as free." },
-	{ key = "alts", label = "Use your alts' items", icon = "Interface\\Icons\\INV_Letter_15",
-		tip = "What your other characters on this realm hold (bags, bank, mail) counts too. The plan says what to mail over; what has not arrived is bought when its step comes." },
+	{ key = "altsMail", label = "I will mail my alts' items", icon = "Interface\\Icons\\INV_Letter_15",
+		tip = "Ticked: what your other characters on this realm hold is left off the shopping list, and the plan says what to mail over. Unticked: the route buys it." },
 	{ key = "stations", label = "Station crafts", icon = "Interface\\Icons\\INV_Misc_Pelt_Wolf_01",
 		tip = "Crafts made at a Tanning Rack, a Loom, a Fermenter or another camp station. Tick it when you have the station." },
 	{ key = "trips", label = "Skip small trips", icon = "Interface\\Icons\\INV_Misc_Map_01",
-		tip = "A trip to another city has to save at least 5 gold, or the route stays where you are." },
+		tip = "Ticked: a trip to another zone has to save 5 gold. Unticked: 1 gold, for the time it takes." },
 	{ key = "sounds", label = "Sounds", icon = "Interface\\Icons\\INV_Misc_Bell_01",
 		tip = "A sound when a step's target is reached and when the route is done." },
 }
+
+-- What buying the whole route at once ties up: the shown plan's materials and the bag slots they fill.
+function PL.WholeText()
+	local steps = shown.line and Steps()
+	if not steps or #steps == 0 then return nil end
+	local cost, slots = 0, 0
+	for _, st in ipairs(steps) do cost = cost + (st.materials or 0) end
+	for id, n in pairs((E.RouteNeed(shown.line, steps))) do
+		local item = R.Item(id)
+		slots = slots + math.ceil(n / math.max(1, item and item.stack or 1))
+	end
+	return ("This route: %s of materials, about %d bag slots. What does not fit waits in the mail."):format(P.CoinShort(math.floor(cost + 0.5)), slots)
+end
 
 function PL.ToggleOptions(anchor)
 	if InCombat() then return end
 	local o = PL.options
 	if not o then
-		o = CreateFrame("Frame", "SpookieUIPlannerOptions", UIParent, "TooltipBackdropTemplate")
+		o = ns.Style.SolidPlate(CreateFrame("Frame", "SpookieUIPlannerOptions", UIParent, "TooltipBackdropTemplate"))
 		o:SetSize(236, 40 + #OPTION_ROWS * 30)
 		o:SetFrameStrata("DIALOG")
 		o:EnableMouse(true)
@@ -1674,7 +1836,12 @@ function PL.ToggleOptions(anchor)
 				PL.SetOption(spec.key, on)
 				PL.DrawOptions()
 			end))
-			Tip(row, function(tt) tt:SetText(spec.label) tt:AddLine(spec.tip, 1, 1, 1, true) end)
+			Tip(row, function(tt)
+				tt:SetText(spec.label)
+				tt:AddLine(spec.tip, 1, 1, 1, true)
+				local more = spec.key == "whole" and PL.WholeText()
+				if more then tt:AddLine(more, C("NORMAL")[1], C("NORMAL")[2], C("NORMAL")[3], true) end
+			end)
 			o.rows[i] = row
 		end
 		PL.options = o
@@ -1682,8 +1849,15 @@ function PL.ToggleOptions(anchor)
 	if o:IsShown() and o.anchor == anchor then o:Hide() return end
 	o.anchor = anchor
 	o:ClearAllPoints()
+	local widget = _G.SpookieUIPlannerWidget
 	if frame and frame:IsShown() and anchor and anchor:GetParent() == frame.plan.head then
 		o:SetPoint("TOPLEFT", frame, "TOPRIGHT", 2, -HEAD.y)
+	elseif widget and anchor and anchor:GetParent() and anchor:GetParent():GetParent() == widget then
+		-- beside the route window, on the side with room, its tops level (the user 2026-12-21, report 031330: opened
+		-- upward from the gear, the screen's edge pushed it down over the window's header)
+		local right = (widget:GetRight() or 0) * widget:GetEffectiveScale() / o:GetEffectiveScale()
+		if right + 2 + o:GetWidth() <= UIParent:GetWidth() then o:SetPoint("TOPLEFT", widget, "TOPRIGHT", 2, 0)
+		else o:SetPoint("TOPRIGHT", widget, "TOPLEFT", -2, 0) end
 	else
 		o:SetPoint("BOTTOMRIGHT", anchor or UIParent, "TOPRIGHT", 0, 4)
 	end
@@ -1750,6 +1924,7 @@ function PL.Open(line)
 	end
 	Place()
 	frame:Show()
+	if ns.ProfessionProfit and ns.ProfessionProfit.Update then ns.ProfessionProfit.Update() end -- (made just now: the form's card hides under it)
 	local run = PL.Run()
 	if line then PL.OpenPlan(line)
 	elseif run then shown = { line = run.line, prof = PL.Profession(run.line), target = run.to } PL.ShowPage("plan")
@@ -1764,6 +1939,23 @@ end
 function PL.Shown() return frame ~= nil and frame:IsShown() end
 function PL.Frame() return frame end
 
+-- A route as it is kept: the prices it was planned with stay its prices (unit: what the dearest unit it needs costs) - a list
+-- opened at the Auction House rewrites the scan's, and with them the limit it was to be held to.
+function PL.NewRun(line, to, steps, totals, scanFirst)
+	return { v = E.VERSION, line = line, to = to, opts = CopyTable and CopyTable(options) or options, steps = steps, cur = 1, totals = totals,
+		started = GetServerTime(), scanFirst = scanFirst, whole = options.whole or nil, unit = PL.UnitPrices(line, steps) }
+end
+function PL.UnitPrices(line, steps)
+	local unit = {}
+	local need = E.RouteNeed(line, steps)
+	for id, n in pairs(need) do unit[id] = ns.PlannerRun.ScanUnit(id, n) end
+	for _, st in ipairs(steps) do
+		local recipe = st.kind == "craft" and P.Recipe(st.spell)
+		if recipe and recipe.recipeItem and st.how == "ah" then unit[recipe.recipeItem] = ns.PlannerRun.ScanUnit(recipe.recipeItem, 1) end
+	end
+	return unit
+end
+
 function PL.Start()
 	if InCombat() then return end
 	local run = PL.Run()
@@ -1777,8 +1969,8 @@ function PL.Start()
 	-- prices past PL.FRESH: the route's first errand is a scan, then it is worked out again (PlannerRun.lua)
 	local state, at = ScanState()
 	local scanFirst = not PL.LearnOnly(shown.line) and state ~= "fresh" and (at or 0) or nil
-	PL.SetRun({ line = shown.line, to = shown.target, opts = CopyTable and CopyTable(options) or options, steps = steps, cur = 1,
-		totals = shown.plan.totals, started = GetServerTime(), scanFirst = scanFirst })
+	if not P.MyProfession(shown.line) then P.ForgetLearned(shown.line) end
+	PL.SetRun(PL.NewRun(shown.line, shown.target, steps, shown.plan.totals, scanFirst))
 	frame:Hide()
 	if ns.PlannerRun then ns.PlannerRun.Show(true) end
 end
@@ -1790,7 +1982,7 @@ function PL.OpenRunning()
 	PL.Open()
 end
 
--- An option changed while running (PlannerRun asks): a new route from where the player is, same target.
+-- A new route from where the player is, same target (PlannerRun.lua asks before it is taken): done(steps, plan).
 function PL.Replan(run, done)
 	local prof = PL.Profession(run.line)
 	-- at or past the target there is nothing to replan: the route stays as it is (done)
@@ -1811,7 +2003,9 @@ end
 function SpookieUI_PlannerTest()
 	return { Planner = ns.Planner, Run = ns.PlannerRun, Route = ns.ProfessionRoute, Professions = ns.Professions,
 		Sources = ns.ProfessionSources, Scan = ns.AuctionScan, Profit = ns.ProfessionProfit, version = ns.VERSION,
-		Trader = ns.AuctionTrader, TraderData = ns.TraderData, Bought = ns.AuctionBought, TraderSales = ns.TraderSales, TraderList = ns.TraderList, MapFind = ns.MapFind, MapSurface = ns.MapSurface, TraderSkin = ns.TraderSkin, BagMarks = ns.BagMarks } -- (the last six: the window simulator's Trader scenario)
+		Trader = ns.AuctionTrader, TraderData = ns.TraderData, Bought = ns.AuctionBought, TraderSales = ns.TraderSales, TraderList = ns.TraderList, MapFind = ns.MapFind, MapSurface = ns.MapSurface, TraderSkin = ns.TraderSkin, BagMarks = ns.BagMarks, -- (the last six: the window simulator's Trader scenario)
+		FarmPrice = ns.FarmPrice, Farms = ns.Farms, FarmRecorder = ns.FarmRecorder, -- (its farming scenario)
+		XPOverview = ns.XPOverview, XPRate = ns.XPRate } -- (its leveling window scenario)
 end
 
 -- Key Bindings > AddOns > SpookieUI, and /spookie plan

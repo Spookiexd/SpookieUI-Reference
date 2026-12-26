@@ -124,6 +124,34 @@ local function CopySlots(slots)
 	end
 	return out
 end
+-- A list still under a name its preset shipped with before (preset.was) takes the preset's name of today (2026-12-23,
+-- the user: "..." - every ready-made list says which it is). A name the player gave
+-- matches no former name and is never touched. Once per store and session.
+local renamed = setmetatable({}, { __mode = "k" })
+local function RenamePresets(s, presets)
+	if renamed[s] then return false end
+	renamed[s] = true
+	local byKey, taken, changed = {}, {}, false
+	for _, preset in ipairs(presets) do
+		if type(preset.key) == "string" and type(preset.was) == "table" then byKey[preset.key] = preset end
+	end
+	for _, list in ipairs(s.lists) do if type(list.name) == "string" then taken[list.name] = true end end
+	for _, list in ipairs(s.lists) do
+		local preset = type(list.preset) == "string" and byKey[list.preset]
+		local name = preset and tostring(preset.name or ""):sub(1, NAME_MAX)
+		if preset and name ~= "" and not taken[name] then
+			for _, old in ipairs(preset.was) do
+				if list.name == old then
+					taken[old], taken[name] = nil, true
+					list.name = name
+					changed = true
+					break
+				end
+			end
+		end
+	end
+	return changed
+end
 SeedPresets = function(s, class)
 	local all = ns.Data and ns.Data.BiSPresets
 	local presets = type(all) == "table" and all[class]
@@ -156,6 +184,7 @@ SeedPresets = function(s, class)
 			changed = true
 		end
 	end
+	if RenamePresets(s, presets) then changed = true end
 	if changed then version = version + 1 end -- read on the next draw; no listeners from inside a read
 end
 
@@ -766,6 +795,35 @@ end
 -- of the dungeon panels (2026-10-12 report on the loot "Show" filter: "make this menu cooler" - they match it).
 --------------------------------------------------------------------------------
 
+-- The list menu's groups: { title, lists } per tree in the trees' order, then "Other" (a list of no tree, or of a tree
+-- this class has not). Inside a group: the player's own lists, then ready-made ones named Pre-..., then the rest
+-- (Phase 1); alike, the stored order.
+function BiS.MenuGroups(lists, trees)
+	local groups, byKey, order = {}, {}, {}
+	local function Group(key, title)
+		if not byKey[key] then
+			byKey[key] = { title = title, lists = {} }
+			order[#order + 1] = key
+		end
+		return byKey[key]
+	end
+	local rows = {}
+	for i, list in ipairs(lists) do
+		local tree = list.spec and trees and trees[list.spec]
+		local rank = 3
+		if not list.preset then rank = 1 elseif type(list.name) == "string" and list.name:find("Pre%-") then rank = 2 end
+		rows[#rows + 1] = { list = list, tab = tree and list.spec or math.huge, title = tree and tree.name or "Other", rank = rank, at = i }
+	end
+	table.sort(rows, function(a, b)
+		if a.tab ~= b.tab then return a.tab < b.tab end
+		if a.rank ~= b.rank then return a.rank < b.rank end
+		return a.at < b.at
+	end)
+	for _, row in ipairs(rows) do table.insert(Group(row.tab, row.title).lists, row.list) end
+	for _, key in ipairs(order) do groups[#groups + 1] = byKey[key] end
+	return groups
+end
+
 -- Under its dropdown, "BiS lists" in the metal's title band; the active list ticked (in either tab).
 function BiS.ListMenu(owner, panel)
 	ns.DropdownMenu(owner, function(_, root)
@@ -773,14 +831,18 @@ function BiS.ListMenu(owner, panel)
 		root:CreateTitle("BiS lists")
 		local lists = BiS.Lists()
 		local trees = ns.ForMe and ns.ForMe.Trees(ClassFile()) or {}
-		for _, list in ipairs(lists) do
-			local tree = list.spec and trees[list.spec] and trees[list.spec].name
-			root:CreateRadio(BiS.SafeName(list.name) .. (tree and ("  |cffa0a0a0" .. tree .. "|r") or ""), function()
-				return BiS.ActiveList() == list
-			end, Guard(function()
-				BiS.Show(list.id)
-				Redraw("filter")
-			end))
+		-- By tree, each under its name (report 20261223-171239: "..."): your own
+		-- lists first, then the ready-made Pre-Raid ones, then Phase 1; a list of no tree last, under Other.
+		for _, group in ipairs(BiS.MenuGroups(lists, trees)) do
+			root:CreateTitle(group.title)
+			for _, list in ipairs(group.lists) do
+				root:CreateRadio(BiS.SafeName(list.name), function()
+					return BiS.ActiveList() == list
+				end, Guard(function()
+					BiS.Show(list.id)
+					Redraw("filter")
+				end))
+			end
 		end
 		if #lists == 0 then
 			local none = root:CreateButton("|cffa0a0a0No lists yet|r", function() end)

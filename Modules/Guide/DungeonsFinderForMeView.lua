@@ -294,6 +294,7 @@ function ForMe.TreeMenu(owner, panel)
 		for _, show in ipairs(SHOW) do
 			root:CreateRadio(show.label, function() return ShowKey() == show.key end, function() SetShow(panel, show.key) end)
 		end
+		root:CreateCheckbox("Raid drops", function() return Kit.RaidsOn() end, function() Kit.SetRaids(panel, not Kit.RaidsOn()) end)
 	end, { style = "blizzard" })
 end
 

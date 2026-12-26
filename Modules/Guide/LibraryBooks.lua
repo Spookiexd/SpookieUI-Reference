@@ -1978,6 +1978,11 @@ local function FillLine(line, step)
 	end
 	line.button:SetShown(step.button ~= nil)
 	if step.button then line.button:SetText(step.button) end
+	-- (no button: the text has its room - the self-test of 2026-12-18 found "Choose a goal and SpookieUI plans..." cut
+	-- 5 short beside the empty button's place)
+	line.text:ClearAllPoints()
+	line.text:SetPoint("LEFT", 36, 0)
+	line.text:SetPoint("RIGHT", step.button and -120 or -10, 0)
 end
 
 local function DrawNextLine(opts)
@@ -2660,6 +2665,7 @@ local function MiniDraw(shared)
 	if not v then MiniHide() return 0 end
 	mini.draws = mini.draws + 1
 	MiniLayer()
+	local Tk = ns.MinimapTick if Tk and Tk.Anchor then Tk.Anchor(mini.layer, v, mini.pins) end -- (where these pins are drawn from: the glide, MinimapTick.lua)
 	mini.used = 0
 	local list = MiniList()
 	local guided = MiniGuided(list)

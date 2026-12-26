@@ -68,28 +68,6 @@ function T.MoneyWhole(copper)
 	return math.floor(copper + 0.5) .. COIN.copper
 end
 
--- A percentage: one decimal under 10 ("4.5%"), whole from 10 ("31%").
-function T.Percent(share)
-	if not share then return "-" end
-	local p = share * 100
-	if p < 10 then
-		local text = ("%.1f"):format(p):gsub("%.0$", "")
-		return text .. "%"
-	end
-	return ("%d%%"):format(math.floor(p + 0.5))
-end
-
--- A range of two shares, both written as the higher one is ("1-35%", "0.4-6.2%").
-function T.Range(low, high)
-	if not (low and high) then return "-" end
-	local fine = high * 100 < 10
-	local function P(v)
-		if fine then return (("%.1f"):format(v * 100):gsub("%.0$", "")) end
-		return tostring(math.floor(v * 100 + 0.5))
-	end
-	return P(low) .. "-" .. P(high) .. "%"
-end
-
 -- A count per hour, whole ("33/hr" is the caller's).
 function T.Whole(n) if not n then return "-" end return tostring(math.floor(n + 0.5)) end
 
@@ -103,18 +81,6 @@ end
 
 function T.Color(text, c) return ("|cff%02x%02x%02x%s|r"):format(c[1] * 255, c[2] * 255, c[3] * 255, text) end
 function T.Grey(text) return T.Color(text, T.GREY) end
-
--- A level range coloured as Blizzard colours a level against the player's (each end on its own).
-function T.Levels(lo, hi)
-	if not lo then return "-" end
-	local function One(level)
-		local color = GetQuestDifficultyColor and Call(GetQuestDifficultyColor, level)
-		if type(color) ~= "table" or not color.r then return tostring(level) end
-		return T.Color(tostring(level), { color.r, color.g, color.b })
-	end
-	if not hi or hi == lo then return One(lo) end
-	return One(lo) .. T.Color("-", T.GREY) .. One(hi)
-end
 
 -- The warning sign (few listed).
 function T.Warn()

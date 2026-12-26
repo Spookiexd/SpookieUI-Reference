@@ -528,6 +528,44 @@ function Style.SinkBorder(window)
 	pcall(slice.SetFrameLevel, slice, window:GetFrameLevel())
 end
 
+-- Makes a frame on Blizzard's tooltip plate (TooltipBackdropTemplate) readable over any text; returns the frame. The template paints its
+-- middle at full strength, but that piece's art (Tooltip-NineSlice-Center) is itself see-through, alpha 195 of 255 all
+-- over: 24 % of what lies behind comes through, and over the quest objectives a card's own lines could not be read
+-- (report 20261217-000030). No SetBackdropColor goes above the art, so a fill in the plate's own colour lies under it:
+-- the middle piece's rectangle, on the border's own frame (that frame sits at the card's level, and equal levels draw
+-- in no set order) in the lowest sublevel - border and fill come and go together. Blizzard's own tooltips have had the
+-- same backing since 0.99.0 (Modules/Tooltips/Tooltips.lua, Background opacity); ours follow that setting, so a card and
+-- a tooltip side by side look alike. Where it is 0 (Blizzard's look, or Tooltips off) a card keeps the standard 90.
+-- Every card, list and button of ours on that plate goes through here: docs/harness/solidplate.lua fails on one that does
+-- not. (It takes the frame rather than making it: a report names a frame by the file that created it.)
+local PLATE_OPACITY = 90
+local plateFills, plateAlpha = setmetatable({}, { __mode = "k" }), PLATE_OPACITY / 100
+function Style.SetPlateOpacity(percent)
+	percent = tonumber(percent) or 0
+	plateAlpha = (percent > 0 and math.min(percent, 100) or PLATE_OPACITY) / 100
+	for fill in pairs(plateFills) do fill:SetAlpha(plateAlpha) end
+end
+
+function Style.SolidPlate(frame)
+	local slice = rawget(frame, "NineSlice")
+	local center = type(slice) == "table" and rawget(slice, "Center") or nil
+	local fill = (center and slice or frame):CreateTexture(nil, "BACKGROUND", nil, -8)
+	if center then
+		fill:SetAllPoints(center)
+	else -- no such piece: the same rectangle, 3 in from the edge
+		fill:SetPoint("TOPLEFT", 3, -3)
+		fill:SetPoint("BOTTOMRIGHT", -3, 3)
+	end
+	local color = rawget(_G, "TOOLTIP_DEFAULT_BACKGROUND_COLOR")
+	local r, g, b = 0.09, 0.09, 0.188
+	if type(color) == "table" and color.GetRGB then r, g, b = color:GetRGB() end
+	fill:SetColorTexture(r, g, b, 1)
+	fill:SetAlpha(plateAlpha)
+	plateFills[fill] = true
+	frame.plateFill = fill
+	return frame
+end
+
 function Style.Text(parent, size, colorKey, layer)
 	local fs = parent:CreateFontString(nil, layer or "OVERLAY")
 	Style.SetFont(fs, Style.UI_FONT, size or 12, "")

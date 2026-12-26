@@ -5,8 +5,10 @@
 --     at the line's right end the filter and the search over every instance;
 --   * Loot: the items in two columns (DungeonLootCells.lua), whole rows only. Cells are made for what is in sight, never
 --     for the whole list: a search can find hundreds;
---   * under a list that leaves 170 units or more: the boss itself - its model, the Wowhead comment, its abilities - on
---     the painting. In Trash an item clicked shows the mob that drops it there.
+--   * under the list: the boss itself - its model, the Wowhead comment, its abilities - on the painting, always (reports
+--     20261223-171031 / -171050 / -171126: "you hide model, spells and comment if there is a lot of items", "do you
+--     think you have used the space well"): a long list keeps STAGE_KEEP units for it and scrolls above it; a boss with
+--     nothing beside its model gives the model the whole stage. In Trash an item clicked shows the mob that drops it.
 -- Motion: another boss - the words, the items and the stage go (80 ms) and come (140 ms) in place while the list's gold
 -- bar slides; frame, painting, tabs and buttons never blink. No stagger: it is clicked all the time. Typing, the filter,
 -- a star, an item loaded: in place. Nothing moves in combat or with Reduce motion.
@@ -24,7 +26,7 @@ local R = {
 	W = 730, H = 552, HEAD_X = 4, HEAD_Y = 4, HEAD_W = 722, HEAD_H = 50, RULE_Y = 53, PAINT_X = 254, PAINT_W = 468, PAINT_FADE = 190,
 	TOP = 60, BOTTOM = 548, GRID_W = 714, TAB_X = 294, TAB_GAP = 4, TAB_W = { loot = 66, abilities = 88, kills = 66, map = 62 },
 	FILTER_X = 684, FILTER_Y = 30, FILTER_W = 136, FILTER_H = 24, SEARCH_X = 828, SEARCH_Y = 31, SEARCH_W = 182, SEARCH_H = 22,
-	STAGE_X = 6, STAGE_W = 718, STAGE_MIN = 170, STAGE_GAP = 8, MOB_STAGE = 200, MODEL_X = 8, MODEL_W = 276, INFO_X = 298, INFO_W = 408,
+	STAGE_X = 6, STAGE_W = 718, STAGE_MIN = 170, STAGE_KEEP = 204, STAGE_GAP = 8, MOB_STAGE = 200, MODEL_X = 8, MODEL_W = 276, INFO_X = 298, INFO_W = 408,
 	ABILITY_W = 204, ABILITY_H = 34, ABILITY_ICON = 28,
 	SPINNER = 36, SPIN = 1, SPINNER_AFTER = 0.1, MODEL_FADE = 0.25, MODEL_GIVE_UP = 5, MODEL_SIZE = 0.5, ITEM_GIVE_UP = 6, AHEAD = 20, AHEAD_GAP = 0.1, QUOTE_PAD = 12, QUOTE_LINES = 9,
 	OUT = 0.08, IN = 0.14,
@@ -178,6 +180,7 @@ local function BuildStage(lp)
 		model:SetWidth(R.MODEL_W)
 		ns.ModelFit.Attach(model)
 		stage.model = model
+		model.spookieFitReframed = function(_, display, after) Loot.Note(("model %s framed by its size %.1f s after it was shown"):format(tostring(display), after or 0)) end
 		if model.HasScript and model:HasScript("OnModelLoaded") then
 			model:HookScript("OnModelLoaded", K.Guard(function(self)
 				if not stage.loading then return end
@@ -285,7 +288,10 @@ end
 local function RevealModel(stage)
 	StopWait(stage)
 	stage.revealed = true
-	Loot.Note(("model %s shown after %.1f s (%s)"):format(tostring(stage.modelKey), stage.waitT or 0, tostring(rawget(stage.model, "spookieFitWay"))))
+	-- (its size: nil = never measured, false = the client gave none, else its height - why a model stands small)
+	local size = ns.ModelFit.Bounds and ns.ModelFit.Bounds(stage.waitDisplay or 0)
+	Loot.Note(("model %s shown after %.1f s (%s), size %s, box %dx%d"):format(tostring(stage.modelKey), stage.waitT or 0, tostring(rawget(stage.model, "spookieFitWay")),
+		type(size) == "table" and ("%.1f"):format(size.h or 0) or tostring(size), stage.model:GetWidth() or 0, stage.model:GetHeight() or 0))
 	stage.face:Hide()
 	stage.floor:Show()
 	local model = stage.model
@@ -370,12 +376,50 @@ local function PaintCoords(key, w, h)
 	return 16 / 512, 366 / 512, top / 512, (top + h / k) / 512
 end
 
+-- A boss's or rare's model id: the data's, else the client's own answer (Art.CreatureDisplay: Forever's raid bosses).
+local function DisplayOf(entry)
+	if not (entry.kind == "boss" or entry.kind == "rare") then return nil end
+	return entry.rec.display or A.CreatureDisplay(entry.rec.id)
+end
+
+-- Whether an entry has anything for the stage: a model, a comment or abilities.
+local function StageHas(entry)
+	if not (entry.kind == "boss" or entry.kind == "rare") then return false end
+	if DisplayOf(entry) ~= nil or Loot.Hint(entry.rec) ~= nil then return true end
+	local Boss = ns.DungeonFinderBoss
+	return Boss ~= nil and #Boss.Spells(entry.rec.id) > 0
+end
+Loot.StageHas = StageHas
+
+-- The model's box: in its column beside the words (MODEL_W), or in the middle of the stage when there are none (bare).
+-- Never wider than it is tall: the full-body camera stands further off for a wide box (ModelFit.FallbackScale), and
+-- every model of this pane was framed by that camera in the reports (dungeons.loadTrace: "(fallback)" each time).
+local function PlaceModel(stage, bare, h)
+	local room = bare and (R.STAGE_W - 2 * R.MODEL_X) or R.MODEL_W
+	local w = math.max(60, math.min(room, (h or 0) - 16))
+	local x = R.MODEL_X + (room - w) / 2
+	stage.bare = bare and true or false
+	if stage.model then
+		stage.model:ClearAllPoints()
+		stage.model:SetPoint("TOPLEFT", x, -8)
+		stage.model:SetWidth(w)
+	end
+	stage.face:ClearAllPoints()
+	stage.face:SetPoint("CENTER", stage, "LEFT", x + w / 2, 0)
+	stage.floor:ClearAllPoints()
+	stage.floor:SetPoint("CENTER", stage, "BOTTOMLEFT", x + w / 2, 18)
+	if bare then
+		stage.fade:Hide()
+		stage.shade:Hide()
+	end
+end
+
 local function DrawStage(lp, instance, entry, mobItem, y)
 	local stage = lp.stage
 	local mob = mobItem and Loot.TopMob(mobItem)
 	local rec = entry.rec
 	local h = R.BOTTOM - R.TOP - y
-	local on = h >= R.STAGE_MIN and (mob ~= nil or ((entry.kind == "boss" or entry.kind == "rare") and (rec.display ~= nil or Loot.Hint(rec) ~= nil)))
+	local on = h >= R.STAGE_MIN and (mob ~= nil or StageHas(entry))
 	if not on then
 		stage:Hide()
 		StopWait(stage)
@@ -399,6 +443,7 @@ local function DrawStage(lp, instance, entry, mobItem, y)
 	for _, row in ipairs(stage.abilities) do row:Hide() end
 	if mob then
 		stage.quote:Hide()
+		PlaceModel(stage, false, h)
 		ShowModel(stage, mob.display, mob.npc)
 		stage.mobName:SetText(mob.name or "?")
 		local parts = {}
@@ -418,12 +463,19 @@ local function DrawStage(lp, instance, entry, mobItem, y)
 		if #drops > 0 then lines[#lines + 1] = "Also drops: " .. table.concat(drops, ", ") end
 		stage.mobText:SetText(table.concat(lines, "\n"))
 	else
-		ShowModel(stage, rec.display, rec.display and rec.id or nil)
-		local yy = 14
-		local quoteH = Loot.FillQuote(stage.quote, rec, R.INFO_W, math.max(2, math.min(R.QUOTE_LINES, math.floor((h - 60) / 15))))
-		if quoteH > 0 then yy = yy + quoteH + 14 end
 		local Boss = ns.DungeonFinderBoss
 		local spells = Boss and Boss.Spells(rec.id) or {}
+		-- The comment leaves room for two rows of abilities (four spells) when the boss has them: both show on the
+		-- shortest stage; the comment's rest is in its tooltip, the other spells on the Abilities tab.
+		local keep = math.min(2, math.ceil(#spells / 2)) * R.ABILITY_H
+		local yy = 14
+		local quoteH = Loot.FillQuote(stage.quote, rec, R.INFO_W, math.max(2, math.min(R.QUOTE_LINES, math.floor((h - 60 - keep) / 15))))
+		if quoteH > 0 then yy = yy + quoteH + 14 end
+		PlaceModel(stage, quoteH <= 0 and #spells == 0, h)
+		-- (no display known: no model. The stage's box asked for the creature alone drew the boss shown before it,
+		-- report 20261223-223200 - Elder Tangleclaw as Chillhowl.)
+		local display = DisplayOf(entry)
+		ShowModel(stage, display, display and rec.id or nil)
 		local fits = math.max(0, math.floor((h - 10 - yy) / R.ABILITY_H)) * 2
 		for i = 1, math.min(#spells, fits) do
 			local row = stage.abilities[i] or NewAbility(stage.words)
@@ -863,6 +915,8 @@ local function DrawHead(lp, instance, entry, count, animate)
 				end
 			end
 			if count > 0 then bits[#bits + 1] = A.Plural(count, entry.kind == "recipes" and "recipe" or "item", entry.kind == "recipes" and "recipes" or "items") end
+			-- (a boss with a stage and no items: the stage has the pane, the head says what the empty plate said)
+			if (entry.kind == "boss" or entry.kind == "rare") and #(entry.items or {}) == 0 then bits[#bits + 1] = "No loot known yet" end
 			if entry.kind == "recipes" then
 				local learn = ns.DungeonLootRecipes.Learnable(instance.key)
 				if learn > 0 then bits[#bits + 1] = ("%d you can learn"):format(learn) end
@@ -900,7 +954,9 @@ local function ListOf(lp, instance, entry)
 		for _, quest in ipairs(Loot.QuestItems(instance, entry)) do list[#list + 1] = { item = { id = 0 }, opts = { quest = quest } } end
 	end
 	local from = source and ("Drops in " .. instance.name) or ("Drops from " .. (entry.rec.name or "?") .. " in " .. instance.name)
-	for _, item in ipairs(source and not entry.shared and Loot.DropOrder(entry.items) or entry.items) do
+	local items = entry.items
+	if source and not entry.shared then items = Loot.DropOrder(items) elseif not source then items = Loot.BossOrder(items) end
+	for _, item in ipairs(items) do
 		if Loot.Passes(item) then
 			n = n + 1
 			list[#list + 1] = { item = item, opts = { rec = entry.rec, source = source, from = from, chosen = source and V.item[instance.key] == item.id } }
@@ -956,7 +1012,8 @@ local function Fill(panel, instance, list, entry, wing, tab, how)
 			for _, item in ipairs(entry.items) do if item.id == V.item[instance.key] and Loot.TopMob(item) then mobItem = item end end
 		end
 		lp.grid:Show()
-		local room = R.BOTTOM - R.TOP - (mobItem and (R.MOB_STAGE + R.STAGE_GAP) or 0)
+		-- (a boss with a model, a comment or abilities: its stage has room under any list)
+		local room = R.BOTTOM - R.TOP - (mobItem and (R.MOB_STAGE + R.STAGE_GAP) or StageHas(entry) and (R.STAGE_KEEP + R.STAGE_GAP) or 0)
 		local view = DrawGrid(panel, items, room, keep)
 		DrawStage(lp, instance, entry, mobItem, view + (view > 0 and R.STAGE_GAP or 0))
 		if #items == 0 and not lp.stage:IsShown() then

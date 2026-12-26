@@ -3,19 +3,9 @@
 -- (Data.lua) and the Auction House scans. Pure functions: what they read from the game (prices, item info, the clock)
 -- comes in through `deps` (M.Deps() binds the real ones), so docs/harness/farming.lua checks them with numbers.
 --
--- Chance (the user, 2026-11-20): a Classic material shows Classic's chance as a plain % beside the player's own "n of m";
--- few own tries never replace a Classic value - both are given. Without a Classic value the player's own n/m is the
--- chance, with a 95 % Wilson range; under UNCERTAIN tries it is "uncertain"; with no try at all, "none" ("No data yet").
--- FOR THE WINDOW: own n/m is per kill since 0.99.421 (a tagged creature's death is a try, looted or not - Recorder.lua
--- OnDeath), as Classic's chance is; before, only a lootable corpse was a try and n/m read high for often-empty mobs. A source
--- with a locked slot (a group's roll) is no try at all (Recorder.lua).
--- Pace: per hour of farming time (paused time left out) over the counted sessions, per place, kind or source.
 -- Value (the user, 2026-11-20): the HIGHER of an item's Auction House price less the 5 % cut (P.CUT: the faction
 -- house's; the window never knows which house the player will sell at) and its vendor price - vendors often pay more
 -- right now; the vendor's alone with no AH price; a grey item always at the vendor's. A price the client has not given yet is unknown, never 0 (the result says how many).
--- Gold per hour = value per try x tries per hour. The pace is NEVER the player's own (the user, 2026-11-22: sessions
--- are play, not measurement): it is worked out from the data alone (M.KillPace, M.NodePace, M.PoolPace, M.FishPace)
--- and always shown with "~"; without the data for it the pace is unknown (nil, shown "-"), never a guess.
 -- Unusual?: a session whose gold per hour sits far from that place's other counted sessions (Tukey's fences): outside
 -- [Q1 - 1.5 x spread, Q3 + 1.5 x spread] of the others, spread = their Q3 - Q1 but at least a quarter of their median,
 -- with at least UNUSUAL_MIN other sessions of MIN_PACE seconds at the same place. It marks, never removes (spec
@@ -30,15 +20,12 @@ local _, ns = ...
 local M = {}
 ns.FarmModel = M
 
-M.Z = 1.96               -- 95 %
-M.UNCERTAIN = 30         -- own tries under this: "uncertain"
 M.MIN_PACE = 10 * 60     -- seconds of a counted session before Unusual? judges its gold an hour
 M.UNUSUAL_MIN = 3        -- other sessions at a place before one can be "unusual"
 M.FENCE = 1.5
 -- What one player can do in an hour at most (the caps on the data's supply; conservative on purpose):
 M.CAP = {
-	kill = 45,   -- 80 s a kill: the fight (~30 s at level), loot or skin and walk to the next (~20 s), eat / drink (~30 s)
-	elite = 12,  -- an elite, rare or boss: 5 minutes a kill, the pull, the fight and the rest after it
+	elite = 12,  -- an elite: 5 minutes a kill, the pull, the fight and the rest after it
 	herb = 40,   -- 90 s a herb: the ride to the next node in the open (most of it), dismount, the 3 s gather
 	ore = 30,    -- 2 minutes a vein: veins are sparser than herbs and the 5 s mining cast comes on top of the ride
 	cast = 160,  -- 22 s a cast: cast and bobber (~2 s), the bite inside the bobber's 20 s (~12 s), reel, loot, re-aim
@@ -54,13 +41,6 @@ M.LAND_ALL = 95
 function M.Supply(up, respawn)
 	if not (up and up > 0 and respawn and respawn > 0) then return nil end
 	return up * 3600 / respawn
-end
-
--- Kills (or skins) an hour of one mob in one zone: its supply, at most M.CAP.kill (M.CAP.elite for rank > 0).
-function M.KillPace(up, respawn, rank)
-	local supply = M.Supply(up, respawn)
-	if not supply then return nil end
-	return math.min(supply, (rank or 0) > 0 and M.CAP.elite or M.CAP.kill)
 end
 
 -- Nodes an hour of a zone's node kinds ({ { up, respawn } }): their supply summed, at most the cap ("herb" / "ore").
@@ -102,51 +82,6 @@ local function CUT()
 end
 
 --------------------------------------------------------------------------------
--- Chance
---------------------------------------------------------------------------------
-
--- The Wilson score interval of n successes in m tries: low, high (0-1).
-function M.Wilson(n, m, z)
-	if not (m and m > 0) then return nil end
-	z = z or M.Z
-	local p = n / m
-	local z2 = z * z
-	local denom = 1 + z2 / m
-	local centre = (p + z2 / (2 * m)) / denom
-	local half = z * math.sqrt(p * (1 - p) / m + z2 / (4 * m * m)) / denom
-	return math.max(0, centre - half), math.min(1, centre + half)
-end
-
--- A source's chance: classic (0-1 or nil) and the player's own n of m. Returns
--- { state = "classic" | "own" | "uncertain" | "none", classic, n, m, own (n / m or nil), low, high, uncertain }.
--- state says what leads: Classic's value when there is one (own n/m given beside it, never instead), else own.
-function M.Chance(classic, n, m)
-	n, m = n or 0, m or 0
-	local out = { classic = classic, n = n, m = m }
-	if m > 0 then
-		out.own = n / m
-		out.low, out.high = M.Wilson(n, m)
-		out.uncertain = m < M.UNCERTAIN
-	end
-	if classic then
-		out.state = "classic"
-	elseif m == 0 then
-		out.state = "none"
-	elseif out.uncertain then
-		out.state = "uncertain"
-	else
-		out.state = "own"
-	end
-	return out
-end
-
--- One item's own n/m from one source's totals (Recorder.Totals()[source]).
-function M.OwnOf(totals, itemID)
-	if not totals then return 0, 0 end
-	return (totals.h and totals.h[itemID]) or 0, totals.t or 0
-end
-
---------------------------------------------------------------------------------
 -- Records: time and place
 --------------------------------------------------------------------------------
 
@@ -166,45 +101,6 @@ function M.MainPlace(rec)
 end
 
 local function IsSession(rec) return rec.start ~= nil end
-
--- The pace over counted sessions: { seconds, hours, sessions, tries = { [kind] = n }, perHour = { [kind] = n },
--- items = { [id] = n }, itemsPerHour = { [id] = n }, coin, coinPerHour }. filter (optional): place (the session's main
--- place), source (only that source's tries, items and coin), kind. records: the list to read (default: the recorder's
--- counted records). Day blocks have no time and are never read here.
-function M.Pace(filter, records, now)
-	filter = filter or {}
-	local R = ns.FarmRecorder
-	records = records or (R and R.Counted()) or {}
-	local out = { seconds = 0, sessions = 0, tries = {}, perHour = {}, items = {}, itemsPerHour = {}, coin = 0 }
-	for _, rec in ipairs(records) do
-		if IsSession(rec) and rec.count ~= false and (not filter.place or M.MainPlace(rec) == filter.place) then
-			local seconds = Active(rec, now)
-			if seconds > 0 then
-				local used = false
-				for key, s in pairs(rec.src or {}) do
-					local kind = R and R.ParseSource(key) or key:sub(1, 1)
-					if (not filter.source or key == filter.source) and (not filter.kind or kind == filter.kind) then
-						used = true
-						out.tries[kind] = (out.tries[kind] or 0) + (s.t or 0)
-						for id, n in pairs(s.i or {}) do out.items[id] = (out.items[id] or 0) + n end
-						out.coin = out.coin + (s.c or 0)
-					end
-				end
-				if used or not (filter.source or filter.kind) then
-					out.seconds = out.seconds + seconds
-					out.sessions = out.sessions + 1
-				end
-			end
-		end
-	end
-	out.hours = out.seconds / 3600
-	if out.hours > 0 then
-		for k, n in pairs(out.tries) do out.perHour[k] = n / out.hours end
-		for id, n in pairs(out.items) do out.itemsPerHour[id] = n / out.hours end
-		out.coinPerHour = out.coin / out.hours
-	end
-	return out
-end
 
 --------------------------------------------------------------------------------
 -- Value
@@ -232,6 +128,19 @@ function M.Deps()
 	return defaultDeps
 end
 
+-- As M.Deps, with an item's worth from Price.lua (a price proven odd or unchecked counts at the vendor's): what History
+-- and the block count a session at.
+local pricedDeps
+function M.PricedDeps()
+	if pricedDeps then return pricedDeps end
+	local deps = M.Deps()
+	pricedDeps = { price = deps.price, info = deps.info, now = deps.now, each = function(id)
+		local quality, vendor = deps.info(id)
+		return ns.FarmPrice.Item(id, quality, vendor).each
+	end }
+	return pricedDeps
+end
+
 -- One unit's worth: copper and how ("ah" | "vendor"), or nil when nothing is known yet. quality / vendor: the item's,
 -- when the caller knows them (the data pack's items table): the client is not asked then.
 function M.ItemValue(itemID, deps, quality, vendor)
@@ -250,30 +159,17 @@ function M.ValueOf(items, coin, deps)
 	deps = deps or M.Deps()
 	local total, unknown = coin or 0, 0
 	for id, n in pairs(items or {}) do
-		local each = M.ItemValue(id, deps)
+		local each
+		if deps.each then each = deps.each(id) else each = M.ItemValue(id, deps) end
 		if each then total = total + each * n else unknown = unknown + 1 end
 	end
 	return total, unknown
 end
 
--- One source's worth per try (its items and coin over its tries), or nil with no try.
-function M.ValuePerTry(totals, deps)
-	if not (totals and (totals.t or 0) > 0) then return nil end
-	local value, unknown = M.ValueOf(totals.i, totals.c, deps)
-	return value / totals.t, unknown
-end
-
--- Gold per hour from a value per try and the data's pace (tries an hour): copper an hour, or nil when either is not
--- known (never a guessed pace).
-function M.GoldPerHour(valuePerTry, pace)
-	if not (valuePerTry and pace) then return nil end
-	return valuePerTry * pace
-end
-
 -- A session's gold per hour (everything it got: items and coin), or nil under a minute of farming time.
 function M.RecordGoldPerHour(rec, deps, now)
 	if not IsSession(rec) then return nil end
-	deps = deps or M.Deps()
+	deps = deps or M.PricedDeps()
 	local seconds = Active(rec, now or deps.now())
 	if seconds < 60 then return nil end
 	local value = M.ValueOf(rec.items, rec.coin, deps)
@@ -307,8 +203,8 @@ local function PlaceList(records, deps, now)
 	for _, other in ipairs(records or (R and R.Counted()) or {}) do
 		if IsSession(other) and other.count ~= false and Active(other, now) >= M.MIN_PACE then
 			local g = M.RecordGoldPerHour(other, deps, now)
-			if g then
-				local place = M.MainPlace(other)
+			local place = M.MainPlace(other) -- (nil: only shared coin came in, at no known place)
+			if g and place then
 				lists[place] = lists[place] or {}
 				local list = lists[place]
 				list[#list + 1] = { rec = other, g = g }
@@ -323,12 +219,13 @@ end
 -- Whether a session's gold per hour is far from its place's other counted sessions: unusual (boolean) and
 -- { value, median, q1, q3, spread, low, high, others }; nil (not judged) with too few others or too little time.
 function M.Unusual(rec, records, deps, now)
-	deps = deps or M.Deps()
+	deps = deps or M.PricedDeps()
 	now = now or deps.now()
 	if not IsSession(rec) or Active(rec, now) < M.MIN_PACE then return nil end
 	local value = M.RecordGoldPerHour(rec, deps, now)
 	if not value then return nil end
 	local place = M.MainPlace(rec)
+	if not place then return nil end
 	local others = {}
 	for _, e in ipairs(PlaceList(records, deps, now)[place] or {}) do
 		if e.rec ~= rec then others[#others + 1] = e.g end

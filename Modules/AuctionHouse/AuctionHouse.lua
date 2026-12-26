@@ -354,6 +354,7 @@ local function Refresh(settings)
 	-- feature is on (plan 2026-10-12 Task 28): off, nothing is scanned, so nothing grows; the next turn-on prunes.
 	if A.AnyOn(settings) then Guard(Prune)(settings) end
 	if A.TooltipCache then A.TooltipCache:Clear() end -- Compare with normal, Date
+	if ns.Disenchant then ns.Disenchant.Clear() end
 	if A.RefreshTooltip then A.RefreshTooltip() end
 	if A.WaitForAH then A.WaitForAH() end -- the Scan button (built here once the AH is loaded) before its refresh
 	if A.RefreshButton then A.RefreshButton() end
@@ -370,6 +371,7 @@ ns.RegisterModule(MODULE_ID, {
 		-- docs/mockups/ah-auctions-summary.html, 2026-11-09); off in a fresh install's setup like every AH feature
 		auctionsTab = true,
 		priceLine = true, normalLine = true, dateStyle = "date",
+		disenchantLine = true, -- 0.99.607: what an item disenchants into, in its tooltip (Disenchant.lua)
 		boughtLog = true, -- 0.99.465: what you buy is kept (Bought.lua); never in a tooltip since 0.99.480
 		traderTab = false, -- 0.99.469: the Trader tab (Trader.lua): off for everyone until turned on (the user's call)
 		traderTheme = "bronze", -- 0.99.487: the Trader window's colours (TraderSkin.lua: bronze, slate, graphite)
@@ -388,7 +390,7 @@ ns.RegisterModule(MODULE_ID, {
 		historyDays = 14, versionDays = 0, versionUnseen = 3,
 	},
 	-- 0.88.8: the setup's Off is every feature off (the price line was on there, kept dark by the module's switch)
-	neutral = { pricesTab = false, dealsTab = false, sellTab = false, priceLine = false, auctionsTab = false, boughtLog = false },
+	neutral = { pricesTab = false, dealsTab = false, sellTab = false, priceLine = false, disenchantLine = false, auctionsTab = false, boughtLog = false },
 	OnEnable = function(settings)
 		Refresh(settings)
 	end,
@@ -508,10 +510,11 @@ ns.modules[MODULE_ID].page = {
 	preview = { testOnly = true, height = 120, default = "rows",
 		scenes = { rows = { Build = Guard(BuildStandIns), Update = Guard(DrawStandIns) } } },
 	sections = {
-		{ title = "Prices", search = "ah auction price scan tooltip market value history tab bought paid purchase log remember", rows = {
+		{ title = "Prices", search = "disenchant enchanting dust essence shard crystal ah auction price scan tooltip market value history tab bought paid purchase log remember", rows = {
 			{ "pricesTab" },
 			{ "priceLine", "normalLine" },
 			{ "dateStyle" },
+			{ "disenchantLine" },
 			{ "boughtLog" },
 		}, options = {
 			{ key = "pricesTab", label = "Prices tab", type = "check", tip = "A Prices tab on the Auction House: what an item sold for over the days of your scans, as a chart. Press Scan on the Auction House window to scan, once every 15 minutes." },
@@ -519,6 +522,7 @@ ns.modules[MODULE_ID].page = {
 			{ key = "normalLine", label = "Compare with normal", type = "check", enabledIf = PriceOn, tip = "Beside the market price: how far it lies from the normal price (the median of the last 14 days of scans, once three days are known), when 5% or more." },
 			{ key = "dateStyle", label = "Date", type = "choice", enabledIf = PriceOn, choices = {
 				{ value = "date", label = "30 Sep" }, { value = "age", label = "2 days ago" } } },
+			{ key = "disenchantLine", label = "Disenchant in item tooltips", type = "check", tip = "What a weapon or a piece of armor can be disenchanted into: how many of each and the chance, and what a disenchant is worth on average in your last scan. Always there for an enchanter; without Enchanting, hold Shift." },
 			{ key = "boughtLog", label = "Remember what you buy and sell", type = "check", tip = "What you buy on the Auction House is kept, and what you sell once its mail is in your mailbox. It is a log for you alone: the Trader window shows it for the item you look at, no tooltip does." },
 		} },
 		{ title = "Trader", search = "trader trade watch list undercut snipe candle chart flip cards alert buy under theme colour color look", rows = {
@@ -783,7 +787,7 @@ local function VendorLine(tooltip, id, stack)
 	tooltip:AddDoubleLine(label, right, MUTED[1], MUTED[2], MUTED[3], TEXT[1], TEXT[2], TEXT[3])
 end
 
-local function OnItem(tooltip, data)
+local function Prices(tooltip, data)
 	if not OwnsPrices(tooltip) then
 		vendorSeen[tooltip] = nil
 		return
@@ -817,18 +821,41 @@ local function OnItem(tooltip, data)
 	ns.TooltipLines.Show(tooltip, record)
 end
 
+-- One post-call for both blocks, so what an item disenchants into always stands under its prices.
+local function OnItem(tooltip, data)
+	Prices(tooltip, data)
+	if not (A.db and A.db.disenchantLine) or not PriceTooltip(tooltip) or tooltip:IsForbidden() then return end
+	local owner = tooltip:GetOwner()
+	if type(owner) == "table" and rawget(owner, "spookieNoPriceLines") then return end
+	local _, link = tooltip:GetItem()
+	ns.Disenchant.Show(tooltip, type(data) == "table" and ns.Plain(data.id, "number") or nil, ns.Plain(link, "string"))
+end
+
 A.OnItemTooltip = OnItem -- the post-call itself, for docs/harness/ah1115.lua
 
 local hooked
-function A.RefreshTooltip()
-	if hooked or not (A.db and A.db.priceLine) then return end
+-- A tile reads "Fully off after /reload" only once it was on itself: one hook serves both.
+local noted = {}
+local function NoteHook(id, key)
+	if noted[id] or not (hooked and A.db[key]) then return end
+	noted[id] = true
+	ns.Features.Hooked({ id }, function() return A.db and (A.db.priceLine or A.db.disenchantLine) and true or false end)
+end
+
+local function InstallTooltip()
+	if hooked or not (A.db and (A.db.priceLine or A.db.disenchantLine)) then return end
 	if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType) then return end
 	hooked = true
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, Guard(OnItem))
 	if TooltipDataProcessor.AddLinePreCall and Enum.TooltipDataLineType and Enum.TooltipDataLineType.SellPrice then
 		TooltipDataProcessor.AddLinePreCall(Enum.TooltipDataLineType.SellPrice, Guard(OnSellPrice))
 	end
-	ns.Features.Hooked({ "ahPriceLines" }, function() return A.db and A.db.priceLine and true or false end)
+end
+
+function A.RefreshTooltip()
+	InstallTooltip()
+	NoteHook("ahPriceLines", "priceLine")
+	NoteHook("ahDisenchant", "disenchantLine")
 end
 
 --------------------------------------------------------------------------------

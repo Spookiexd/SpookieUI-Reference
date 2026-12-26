@@ -27,7 +27,7 @@ ns.AuctionBought = B
 local Guard = ns.Guard("auction bought")
 local Plain = ns.Plain
 
-local KEEP = 5000       -- purchases kept per character, and as many sales (the user, 2026-12-10: "a long history")
+local KEEP = 5000       -- purchases kept per character, and as many sales (the user, 2026-12-10: "...")
 local WAIT = 30         -- seconds a confirm or a bid waits for the game's answer
 local TRACE_KEEP = 30
 B.KEEP = KEEP

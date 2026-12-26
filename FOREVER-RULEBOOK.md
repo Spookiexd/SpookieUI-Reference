@@ -336,7 +336,7 @@ Level 18 orc hunter in Ratchet, out of combat.
   up by `/reload`, no client restart.** Closes the [OPEN] item in section 4.
 - SavedVariables history: five `/reload`s in a row all loaded (serial 1 to 4), the following cold start lost both
   files. The client keeps a `.bak` of the previous file next to each SavedVariables file - that is how this
-  report survived. Path on the gaming PC: `_classic_beta_\WTF\Account\132733791#8\SavedVariables\`.
+  report survived. Path on the gaming PC: `_classic_beta_\WTF\Account\account\SavedVariables\`.
 
 **Client**
 - `WOW_PROJECT_ID = 1` (= `WOW_PROJECT_MAINLINE`). `LE_EXPANSION_LEVEL_CURRENT = 0`. `GetMaxPlayerLevel() = 60`.
@@ -582,10 +582,10 @@ The 12.1 engine can format and colour a countdown by itself, which sidesteps sec
 - `CreateMacro` works from addon code: SpookieUI's backup macro `SUI-1` appeared with the serialised settings. Macros are
   server-stored and survive the bug. At `PLAYER_LOGIN` the macros may not be there yet - read them on `UPDATE_MACROS`.
 - Every community fix (ForeverSVFix, SVShim, WTFix) needs a program outside the game; an addon cannot read files. A
-  junction `AddOns\SpookieUI\Saved -> WTF\Account\132733791#8\SavedVariables` + a toc line would load the saved file as
+  junction `AddOns\SpookieUI\Saved -> WTF\Account\account\SavedVariables` + a toc line would load the saved file as
   addon code (the addon-file loader works), but it is per install and warns when missing, so it was dropped again.
 - The gaming PC's install: `D:\Program Files\World of Warcraft\_classic_beta_`; `WTF\Account\` holds both
-  `132733791#8\SavedVariables\` (the live one) and an empty parallel `SavedVariables\` folder.
+  `account\SavedVariables\` (the live one) and an empty parallel `SavedVariables\` folder.
 - **[LIVE 2026-09-22 03:50-04:10] The macro backup works**: two cold starts in a row lost SavedVariables and both times
   SpookieUI restored its settings from account macros `SUI-1..n` (read on UPDATE_MACROS; the body's ends are altered by
   the client, so the markers must be searched for). This is the mechanism to rely on until Blizzard fixes the loader.
@@ -1044,6 +1044,10 @@ inside PLAYER_LOGOUT is open: `/spookie macros` right after a /reload shows each
 ## Auction House: Deals v2 - what needs a press, what does not (2026-10-04) [SRC, live test pending]
 Read in Blizzard_APIDocumentationGenerated/AuctionHouseDocumentation.lua, ContainerDocumentation.lua and Blizzard's AH
 frames for this client; built into Modules/AuctionHouse/Deals.lua and DealsVendor.lua.
+- `C_FriendList.SendWho` is `HasRestrictions` too (FriendListDocumentation.lua): a who search starts only from a click or a
+  typed command, never from a timer or an event handler. Layer keeps no Swap for later: a press inside the gap between
+  two asks shows the seconds left, the press after it searches (0.99.624; a queued L.Swap from C_Timer.After was caught
+  in review before it shipped).
 - `C_AuctionHouse.PlaceBid` and `StartCommoditiesPurchase` are `HasRestrictions`: one hardware event (click or key press)
   each. One click can never buy 200 auctions; a timer or event handler can never bid. Deals' answer: one Buy next button,
   Space bound to it while the page is open (SetOverrideBindingClick, the post key's pattern) and a CLICK binding in
@@ -1837,7 +1841,7 @@ Two client crashes on 2026-10-11 (reports-inbox/crashes/2026-10-11_*_Error_10852
 
 ### SetFont drops a font family's other alphabets: names need a family (2026-10-13) [SRC, unverified in game]
 
-- Report 20261013-143659: a Chinese player's name (骑士) was drawn as boxes on SpookieUI's plates and unit frames, but
+- Report 20261013-143659: a Chinese player's name (名字) was drawn as boxes on SpookieUI's plates and unit frames, but
   read fine in the tooltip, with "Blizzard font" chosen.
 - Blizzard's text fonts are FontFamily objects (Blizzard_Fonts_Shared Mainline/Fonts.xml, Shared/GameFonts.xml): one
   member per alphabet. roman = FRIZQT__.TTF, korean = 2002.TTF, simplifiedchinese = ARKai_T.ttf, traditionalchinese =
@@ -1931,7 +1935,7 @@ Two client crashes on 2026-10-11 (reports-inbox/crashes/2026-10-11_*_Error_10852
 - Report 20261013-172324 (Undercity): "名字 姓氏" was boxes on the plate, where /spookie probe friendly showed every
   name on SystemFont_NamePlate_Outlined (a family with korean, simplifiedchinese and traditionalchinese members,
   slug="true"). The same name drew right on the target frame (a CreateFontFamily of ours, no slug) and in the tooltip.
-  Korean names, and Han characters both scripts share (山海同), drew fine on the slug fonts. Since 0.90.13 a plate name
+  Korean names, and Han characters both scripts share (名字), drew fine on the slug fonts. Since 0.90.13 a plate name
   or guild line with Han or kana (UTF-8 lead bytes E3-E9) gets an outlined family of ours (Style.ApplyNameFont HasHan).
 
 ### A copy of a name must take its family, never SetFont from GetFont (2026-10-21, 0.99.2) [SRC + LIVE screenshots, cause unverified]
@@ -2146,3 +2150,11 @@ item 4 is unmeasured for drag), the bonus-bar offset per form on Forever (priest
   anything to it as a regen tick (the mana spark's "ticks" choice did, 0.99.363-0.99.403).
 - The five second rule holds as low regen, not none: right after a mana spell the number climbs about 1 mana a second,
   then at the full rate.
+
+## A .png texture needs its ".png" in the path (2026-12-17) [LIVE]
+`t:SetTexture("Interface\\AddOns\\SpookieUI\\Media\\DungeonWindow\\Close")` then `t:GetTexture()` = nil while
+Close.png is on disk; `...\\Media\\Textures\\Ring.png` = -5660 (found). Without an extension the client looks for .blp and
+.tga only (ThreatOrb's extension-less paths work because its files are .tga). SetTexture returned true in both cases:
+its return value proves nothing, read GetTexture. 0.99.535-0.99.539 shipped the dungeon run window, the dungeon map and
+the paladin seal display with blank art for this; fixed 0.99.540. `node ../docs/check-media.js` (in prepush) fails any
+extension-less path of ours without a .tga/.blp.

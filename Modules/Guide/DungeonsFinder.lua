@@ -322,12 +322,25 @@ local function ShowOurs(finder, on, remember)
 			-- Every open starts on Quests (the user 2026-10-22: Path is something you click to see, never the main tab
 			-- you come back to), and the tree's folds are the player's own: the dungeon it opens on does not unfold its section (only For your level is open by
 			-- default; a folded chosen row is handled by PlaceTreeSel).
+			if db and MODE_NAMES[db.finderMode] and ModeOn(db.finderMode) then S.mode = db.finderMode end
+			if not ModeOn(S.mode) then S.mode = FirstMode() end
 			S.selected = OpeningOn()
 			S.special = nil
 			S.view = "quests"
 			S.zoom, S.zoomStep, S.stop = nil, nil, nil
-			if db and MODE_NAMES[db.finderMode] and ModeOn(db.finderMode) then S.mode = db.finderMode end
-			if not ModeOn(S.mode) then S.mode = FirstMode() end
+			-- Dungeon loot (report 20261223-170722: "..." - G.Best's dungeon is chosen by your quests, which says nothing about loot): the instance you
+			-- stand in; else what you looked at last this session (S.lootLast, kept when the window closes: its OnShow
+			-- forgets the dungeon chosen); else Recent runs.
+			if S.mode == "loot" then
+				local hereKey = ns.DungeonRuns and ns.DungeonRuns.Here and ns.DungeonRuns.Here() or nil
+				if hereKey then
+					if ns.DungeonLoot and ns.DungeonLoot.Raid(hereKey) then S.special = "raid:" .. hereKey end
+				elseif S.lootLast and (S.lootLast.special or (S.lootLast.selected and G.All()[S.lootLast.selected])) then
+					S.selected, S.special = S.lootLast.selected or S.selected, S.lootLast.special
+				elseif RecentOn() then
+					S.special = "recent"
+				end
+			end
 			panel:Show()
 			Render(finder)
 			PlaceTreeSel(panel)
@@ -495,6 +508,8 @@ local function OnFinderHide(finder)
 	-- LFGVanilla_ToggleFrame's post-hook (HookGlobals) tells a key press that closed the window from one that was refused.
 	Low.closed = true
 	C_Timer.After(0, function() Low.closed = nil end)
+	-- (what Dungeon loot showed, for the next open this session: ShowOurs)
+	if S.ours and S.mode == "loot" then S.lootLast = { selected = S.selected, special = S.special } end
 	if S.pending and S.pending.finder then S.pending = nil end
 	local panel = panels[finder]
 	if panel then
@@ -756,6 +771,7 @@ local function CardLine(key, state, kind)
 			-- and who gives it, as the map's locked quests walk it (2026-12-07: "First: Rear Guard Patrol · Deathguard
 			-- Linnea"; the note's title when no way is known).
 			local first = G.OutsideFirst and G.OutsideFirst(key)
+			if first and first.dungeon then return Short("First: " .. first.title .. " - inside " .. first.dungeon, Short("First: " .. first.title, "Finish an earlier quest first")) end
 			if first and first.inLog then return Short("Finish first: " .. first.title, "Finish an earlier quest first") end
 			if first then
 				local giver = first.giver and ShortName(first.giver)
@@ -1485,36 +1501,19 @@ local FOLD = {
 local EaseQuint = A.Bezier(0.22, 1, 0.36, 1) -- ease-out-quint
 local function EaseCubic(t) return 1 - (1 - t) ^ 3 end
 
--- A quest of the dungeon the character can take or has now (available, or in the log): such a dungeon is "For your
--- level" whatever its level range (2026-10-06 review: Uldaman's quests open at 30, its range said Too high, folded).
--- A quest that starts inside the dungeon does not count while it is only available (2026-10-06 review: Blackrock
--- Depths, 48-60, sat under For your level for a level 30 - Rocknot's Ale, quest 4295, is level 1 and starts at
--- Private Rocknot in the Grim Guzzler; the data is right, being able to take it in there says nothing about the run).
--- inLog: only a quest in the log counts (active or ready to turn in).
-local function TakeableNow(dungeon, inLog)
-	for _, entry in ipairs(G.Quests(dungeon)) do
-		local state = G.State(entry.key)
-		if state == "active" or state == "turnin" then return true end
-		if not inLog and state == "available" and not StartsInside(ns.Data.Quests[entry.key]) then return true end
-	end
-	return false
-end
-
 do
--- A dungeon the character has outgrown is "Too low" even with quests left to take: only a quest of it in the log
--- keeps it under For your level (reports 2026-12-04 and 2026-12-08: a level 60 had every dungeon from level 15 up
--- under For your level, a level 37 six outgrown ones - each still had a quest to take; the Raids sat below them all).
+-- (Until 0.99.623 a quest to take or in the log put a dungeon under For your level whatever its range: the 2026-10-06
+-- review's rule for Uldaman, narrowed 2026-12-04 and 2026-12-08 to a quest in the log for an outgrown one.)
 -- 0.99.518 (report 20261214-040214, a level 1: "..."): below every
 -- dungeon the next one ahead with quests for your faction is For your level - the one the window opens on (G.Best).
+-- 0.99.624 (report 20261224-011546, a level 41 with twelve dungeons under For your level, Wailing Caverns 15-24 to
+-- Sunken Temple 50-60: "..."): the
+-- level range alone files a dungeon, as the row's own "37-46" says - a quest to take or in the log no longer moves it.
 local function OwnSection(dungeon)
-	local fit = G.Fit(dungeon)
-	if fit == "past" then return TakeableNow(dungeon, true) and "now" or "low" end
-	if TakeableNow(dungeon) then return "now" end
-	if fit == "now" then return "now" end
-	local level = UnitLevel("player")
+	local level = UnitLevel("player") or 1
 	if level < (dungeon.min or 0) then return "high" end
 	if (dungeon.max or 0) > 0 and level > dungeon.max then return "low" end
-	return "now" -- not open yet (Forever's "Soon"), but in the character's range
+	return "now" -- (also one not open yet, Forever's "Soon": in the character's range)
 end
 local nextAt, nextUp -- worked out once a frame: a draw files every dungeon
 local function NextUp()
@@ -1532,17 +1531,57 @@ local function NextUp()
 	nextUp = nextUp or any
 	return nextUp
 end
+-- Dungeon loot files a dungeon by its level range alone: a quest in the log says nothing about its loot (report
+-- 20261223-170805, a level 60: Ruins of Lordaeron, 15-22, stood under For your level - The New Plague was in the log).
+-- Below every dungeon the nearest one ahead is For your level, as in Dungeon quests (0.99.518, a level 1: "make the for
+-- your level work properly for all levels"); worked out once a frame.
+local lootNextAt, lootNext
+local function LootNext()
+	local now = GetTime()
+	if lootNextAt == now then return lootNext end
+	lootNextAt, lootNext = now, nil
+	local level = UnitLevel("player") or 1
+	local ahead
+	for _, dungeon in ipairs(G.All()) do
+		local min, max = dungeon.min or 0, dungeon.max or 0
+		if level >= min and not (max > 0 and level > max) then return nil end
+		if level < min and (not ahead or min < (ahead.min or 0)) then ahead = dungeon end
+	end
+	lootNext = ahead
+	return ahead
+end
+local function LootSection(dungeon)
+	local level = UnitLevel("player") or 1
+	if level < (dungeon.min or 0) then return LootNext() == dungeon and "now" or "high" end
+	if (dungeon.max or 0) > 0 and level > dungeon.max then return "low" end
+	return "now"
+end
 function SectionOf(dungeon)
+	if S.mode == "loot" then return LootSection(dungeon) end
 	local section = OwnSection(dungeon)
 	if section == "high" and NextUp() == dungeon then return "now" end
 	return section
 end
 
 -- The dungeon the window opens on: G.Best's; one that would stand folded under Later gives way to the first that is For
--- your level (a quest to take there now can put a dungeon ahead of the nearest one).
+-- your level - unless one of its quests can be taken or is in the log (0.99.624: the sections go by the level range
+-- alone, what the window opens on is as before: until then such a quest filed the dungeon under For your level, so a
+-- level 42 with a Maraudon quest in the log opened on Maraudon, 46-55, and still does).
+-- TakeableNow: a quest of the dungeon the character can take or has now. One that starts inside the dungeon does not
+-- count while it is only available (2026-10-06 review: Blackrock Depths' level-1 Rocknot's Ale, quest 4295, starts in
+-- the Grim Guzzler: being able to take it in there says nothing about the run).
+local function TakeableNow(dungeon)
+	for _, entry in ipairs(G.Quests(dungeon)) do
+		local state = G.State(entry.key)
+		if state == "active" or state == "turnin" then return true end
+		if state == "available" and not StartsInside(ns.Data.Quests[entry.key]) then return true end
+	end
+	return false
+end
 function OpeningOn()
 	local best = G.Best()
-	if SectionOf(G.All()[best]) ~= "high" then return best end
+	local dungeon = G.All()[best]
+	if SectionOf(dungeon) ~= "high" or TakeableNow(dungeon) then return best end
 	for index, dungeon in ipairs(G.All()) do if SectionOf(dungeon) == "now" then return index end end
 	return best
 end

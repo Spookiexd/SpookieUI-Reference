@@ -277,6 +277,20 @@ function W.Sources(item36)
 	return list
 end
 
+-- What an item's drops behind a condition need, as one line to show (the user 2026-12-19: Corrupted Soul Shard drops
+-- only while you carry the Cenarion Beacon in Felwood - the player has to be told): "...", or "Some drops need ..." when it also comes without. nil: nothing needed.
+W.NEED_COLOR = { 1, 0.5, 0.25 }
+function W.Needs(item36)
+	local data = Data()
+	local line = data and Line(data.needs, item36)
+	if not line or #line < 2 then return nil end
+	return (line:sub(1, 1) == "s" and "Some drops need " or "Needs ") .. line:sub(2)
+end
+function W.NeedLine(tooltip, item36)
+	local need = W.Needs(item36)
+	if need then tooltip:AddLine(need, W.NEED_COLOR[1], W.NEED_COLOR[2], W.NEED_COLOR[3], true) end
+end
+
 -- A creature's level ("38-39") and whether it is a rare one (Data/World.lua levels: the ones items come from).
 function W.Level(id)
 	local data = Data()
@@ -414,7 +428,9 @@ function W.Search(word, cap)
 		else
 			score = 3
 		end
-		if inTitle then score = score + 4 end
+		-- (a service's title is what you look for: "reagent" finds the Reagent Vendors before Pattern: Linen Reagent Bag -
+		-- the user 2026-12-18, "...")
+		if inTitle then score = score + (hit.kind == "f" and 0.25 or 4) end
 		if hit.side and mySide and hit.side ~= mySide then score = score + 0.5 end
 		hit.score = score
 		taken[from] = true
@@ -832,6 +848,7 @@ local function Tooltip(tooltip, data)
 	local icon = data.squareIcon and data.icon and ("|T%s:14:14:0:0:64:64:4:60:4:60|t "):format(data.icon) or ""
 	tooltip:AddLine(icon .. (data.title or ""), 1, 1, 1)
 	if data.sourceName and data.sourceName ~= data.title then tooltip:AddLine(data.sourceLine, 0.86, 0.87, 0.88) end
+	if data.item36 then W.NeedLine(tooltip, data.item36) end
 	W.CountLines(tooltip, data.count, data.up, data.minutes, data.zoneName)
 	tooltip:AddLine(" ")
 	tooltip:AddLine("Click: guide me here", 0.52, 0.54, 0.57)
@@ -924,7 +941,7 @@ local function Provider(mapID, hostMapID)
 						-- say the same; its own tooltip when it stands alone)
 						lines = { sourceLine or hit.title or (count > 1 and ("%d places"):format(count)) or W.KindWord(hit) }, tooltip = Tooltip,
 						found = key, sourceName = sourceName, sourceLine = sourceLine, count = count, up = zone.up, minutes = zone.minutes,
-						zoneName = zoneName,
+						zoneName = zoneName, item36 = hit.kind == "i" and hit.id or nil,
 						place = { mapID = mapID, x = p[1], y = p[2], title = hit.name, note = sourceName or hit.title or W.KindWord(hit) },
 						onRightClick = Remove, rightClickHint = "take it off the map" }
 				end

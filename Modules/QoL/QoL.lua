@@ -692,6 +692,7 @@ local function Refresh(settings)
 		growlWarned = nil
 		if ns.GrowlPrompt then ns.GrowlPrompt.Hide() end
 	end
+	if ns.GunSilencer then ns.GunSilencer.Apply(db, isHunter) end
 	UpdateBars()
 	WatchBagKeys()
 	UpdateCopyButton()
@@ -709,7 +710,7 @@ ns.RegisterModule(MODULE_ID, {
 	-- off; asked for on there 2026-10-04): a saved value is kept, so only a fresh Off install or a Reset under Off turns it off.
 	-- What a right-click and Reset go back to where Blizzard has the thing (ns.ResetDefaults; the user, 2026-10-23)
 	blizzard = { eyeOnRing = false, eyeScale = 1, bagsMouseover = false, microMouseover = false },
-	neutral = { copyButton = false, whisperSound = false, cameraEnabled = false, growlWarning = false, ammoWarning = false, eyeOnRing = false, bagsMouseover = false, microMouseover = false, reagentWithBags = false },
+	neutral = { copyButton = false, whisperSound = false, cameraEnabled = false, growlWarning = false, gunSilencer = false, ammoWarning = false, eyeOnRing = false, bagsMouseover = false, microMouseover = false, reagentWithBags = false },
 	-- The setup's Quality of life: conveniences only. Never bagsMouseover / microMouseover: they hide Blizzard's bars.
 	-- growlWarning and ammoWarning act for hunters only.
 	qolLine = "Camera zoom, copy chat",
@@ -719,6 +720,7 @@ ns.RegisterModule(MODULE_ID, {
 		whisperSound = false, whisperSoundKit = 8960,
 		cameraEnabled = true, cameraMaxZoom = 2.6,
 		growlWarning = true, growlSoloHint = false,
+		gunSilencer = false, -- Modules/QoL/GunSilencer.lua: off until asked for (the user 2026-12-21: "...")
 		ammoWarning = true, ammoThreshold = 200, -- shown on Quality of life > Reminders (Modules/QoL/Reminders.lua)
 		eyeOnRing = true, eyeAngle = 200, eyeScale = 0.7,
 	},
@@ -804,6 +806,10 @@ ns.modules[MODULE_ID].page = {
 			{ title = "Growl", options = {
 				{ key = "growlWarning", label = "Warn in dungeons and raids", type = "check", tip = "When Growl is on autocast in a dungeon or raid group, a window asks whether to keep it on, with a switch that turns it off." },
 				{ key = "growlSoloHint", label = "Hint when off while solo", type = "check", dependsOn = "growlWarning", tip = "Out of a group, a line in chat when Growl is not on autocast." },
+			} },
+			{ title = "Gun sound", options = {
+				{ key = "gunSilencer", label = "Quieter gunshots", type = "check",
+					tip = "Your gun's shots and reloads play quieter sounds. Works when your ranged weapon looks like a gun, a transmog too. The game's own gun sounds are muted while this is on, other players' guns too." },
 			} },
 		} },
 	},

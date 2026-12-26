@@ -639,6 +639,13 @@ local function SaveLearned(line, set)
 end
 P.SaveLearned = SaveLearned
 
+-- A profession learned anew starts without its old recipes: what was read before it was unlearned is let go of.
+function P.ForgetLearned(line)
+	CharLearned()[line] = nil
+	learnedSets[line] = nil
+	for _, recipe in ipairs(P.Recipes(line) or {}) do sessionLearned[recipe.spell] = nil end
+end
+
 -- Not yours: a linked profession, a guild member's or an NPC's crafting (never saved as this character's).
 function P.ForeignTradeSkill()
 	local ui = C_TradeSkillUI

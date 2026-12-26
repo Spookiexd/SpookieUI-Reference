@@ -827,6 +827,8 @@ local function Press(target)
 		return
 	end
 	if busy then return end
+	-- one purchase in flight across the house: the crates tab's Buy (Professions/Crates.lua) has one out
+	if ns.RecipesCrates and ns.RecipesCrates.Buying and ns.RecipesCrates.Buying() then return end
 	if BagsFull() then Refresh() return end
 	-- Any press is the player at work: no search ahead goes out for IDLE s, so the throttle is open for the next one.
 	lastPress = GetTime()
@@ -1604,6 +1606,7 @@ end
 -- For docs/harness/run.lua and the session simulator: presses, a deal's state, the page's parts.
 ns.AuctionDeals = {
 	Press = Press,
+	Busy = function() return busy ~= nil end, -- (the crates tab's Buy waits while Deals has a purchase out)
 	BuyNext = function() Press(nil) end,
 	PressLog = function()
 		local out = {}

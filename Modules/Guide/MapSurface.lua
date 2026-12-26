@@ -41,7 +41,7 @@
 -- so with every map feature off nothing here runs or listens.
 --
 -- The own view (2026-11-20, plan F1: docs/plans/2026-11-20-map-own-frame.md). SpookieUI Map draws its map on a frame of
--- its own over Blizzard's (its Map/PadView.lua, the map for everyone since SpookieUI Map 1.1.12): Blizzard's canvas
+-- its own over Blizzard's (its Map/PadView.lua, for a player who chose it: OwnFrameOn below): Blizzard's canvas
 -- stays where Blizzard put it, see-through and unmoved, so its scale and scroll say nothing of what is seen. While the
 -- bridge says the own frame is wanted (OpenMapAPI.Spookie.OwnFrameWanted) the "canvas" this file answers for is the
 -- stitched world itself, in world units (W x H): Scale is the own view's px per world unit, Scroll its top left, a
@@ -57,12 +57,30 @@ ns.MapSurface = Surface
 -- (2026-11-20, plan F1) SpookieUI's capability, read by SpookieUI Map's bridge (version 4, ns.SpookieDecideOwnFrame) as its
 -- map module starts: this SpookieUI draws its markers on the map's own view (the virtual canvas below). An older
 -- SpookieUI has no such global, and the map then keeps its old setup, SpookieUI's pins on Blizzard's map.
--- (0.99.178) Set only for a player who typed "/spookie mapsafe ownframe on": the own view still lacks zoom, the zone
--- names and levels and more, so SpookieProbe alone no longer turns it on. Core.lua calls this at ADDON_LOADED (saved
--- variables loaded), before the map module starts and its bridge reads the global.
-function Surface.AnnounceOwnFrame()
+-- Core.lua calls this at ADDON_LOADED (saved variables loaded), before the map module starts and its bridge reads the global.
+--
+-- THE SWITCH (2026-12-17, SpookieUI Map 1.3.0): one setting, SpookieUIDB.mapSafe.ownframe. true: the own view. Unset or
+-- false, the default: OpenMap's usual map, which drives Blizzard's own canvas; its window can be moved and sized, but the
+-- game can block the map's opening in battlegrounds and dungeons ("Interface action failed"). Set on the Map page (Map
+-- window) or with "/spookie mapsafe ownframe on|off"; read once at login. To make the own view everyone's default, once it
+-- has been seen to cure that in the game: `== true` below to `~= false`, nothing else.
+function Surface.OwnFrameOn()
 	local safe = type(SpookieUIDB) == "table" and type(SpookieUIDB.mapSafe) == "table" and SpookieUIDB.mapSafe or nil
-	SpookieUI_MapOwnFrame = (safe and safe.ownframe == true and not safe.all) and 1 or nil
+	if safe and safe.all then return false end
+	return (safe and safe.ownframe) == true
+end
+-- (chosen while map safe mode's "all" is typed, which holds it back: "all" becomes its parts, each still off, and the
+-- choice stands - before, the Map page took the choice, offered a reload and fell back)
+function Surface.SetOwnFrame(on)
+	local safe = Surface.Safe()
+	safe.ownframe = on and true or false
+	if on and safe.all then
+		for _, part in ipairs(Surface.SAFE_PARTS) do safe[part] = true end
+		safe.all = nil
+	end
+end
+function Surface.AnnounceOwnFrame()
+	SpookieUI_MapOwnFrame = Surface.OwnFrameOn() and 1 or nil
 end
 
 local holder, overlay
@@ -133,9 +151,19 @@ function Surface.Blank(on)
 end
 -- The canvas's alpha now (a plain read each frame the map is open); true when the surface went from seen to unseen or
 -- back (its pins then take the mouse or not).
+local levelStamp = 0
 function Surface.FollowCanvas(alpha)
 	-- (the own view: the canvas is see-through under it by design, and our pins are on top of the own view)
-	if Surface.OwnWanted() then alpha = 1 end
+	if Surface.OwnWanted() then
+		alpha = 1
+		-- (it went up over pin levels another addon put in: drawn again as for a new host, our markers over its art)
+		local spookie = OwnBridge()
+		local ok, stamp = pcall(spookie.OwnViewLevels or function() return 0 end)
+		if ok and stamp ~= levelStamp then
+			levelStamp = stamp
+			if Surface.own then Surface.ownWanted = false end
+		end
+	end
 	if type(alpha) ~= "number" or alpha == Surface.mapAlpha then return false end
 	local was = Surface.mapAlpha > 0
 	Surface.mapAlpha = alpha
@@ -196,9 +224,8 @@ end
 --   pixel     whole-pixel sizes of the pins (the 0.99.115 sizes instead)
 --   bands     the zone band's fade by zoom (every pin shown at every zoom, as before)
 --   fades     the pins' fade in and out (at once instead)
--- Not a part: ownframe (2026-11-20, plan F1) - SpookieUI Map's own view, an opt-in. "/spookie mapsafe ownframe on" turns it
--- on (0.99.178: only then, SpookieProbe no longer turns it on), "off" holds it back; SpookieUIDB.mapSafe.ownframe
--- true / false, read by the map's bridge as its module starts (a /reload).
+-- Not a part: ownframe (2026-11-20, plan F1) - SpookieUI Map's own view, off until chosen (Surface.OwnFrameOn above, the one
+-- place that decides): Map window Safe, or "/spookie mapsafe ownframe on". Takes a /reload.
 --   all       every one of them, everywhere
 -- SpookieUIDB.mapSafe = { city = true (all off inside the cities, only when typed), <part> = true (off everywhere),
 -- trace = true (each step of a map drawing printed to chat, for /chatlog: the last line before a crash names it) }.
@@ -556,6 +583,9 @@ end
 -- click go on to the own view (its frame's own scripts, SpookieUI Map's bridge OwnViewFrame). Our holder and pins are
 -- above the catcher (Surface.pinBase: NavigationMap.lua's Nav.MapLevel counts from it). Nothing of Blizzard's is written.
 -- Off the own view the catcher is hidden and the levels are the overlay's, as before.
+-- (2026-12-16: SpookieUI Map 1.3.0's view lies over Blizzard's levels by itself, so there is no catcher - it lay over
+-- OpenMap's own icons too, and your pins, your party's and friends' dots got no tooltip or click. It stays for a client
+-- whose highest pin level cannot be read.)
 local catcher
 local function Forward(script)
 	return function(_, ...)
@@ -585,8 +615,12 @@ function Surface.Levels()
 	local blizzard = type(levels) == "table" and ns.Plain(rawget(levels, "maxLevel"), "number") or nil
 	if blizzard and blizzard > top then top = blizzard end
 	if overlay and overlay:GetFrameLevel() > top then top = overlay:GetFrameLevel() end
+	local okView, view = pcall(spookie and spookie.OwnViewFrame or function() end)
+	local at = okView and type(view) == "table" and view.GetFrameLevel and ns.Plain(view:GetFrameLevel(), "number") or nil
+	local covered = at and blizzard and at > blizzard
+	if covered and catcher then catcher:Hide() end
 	local sc = WorldMapFrame and WorldMapFrame.ScrollContainer
-	if not catcher and sc then
+	if not catcher and sc and not covered then
 		catcher = CreateFrame("Frame", nil, sc)
 		catcher:SetAllPoints(sc)
 		catcher:EnableMouse(true)
@@ -594,9 +628,10 @@ function Surface.Levels()
 		catcher:SetScript("OnMouseWheel", Forward("OnMouseWheel"))
 		catcher:SetScript("OnMouseDown", Forward("OnMouseDown"))
 		catcher:SetScript("OnMouseUp", Forward("OnMouseUp"))
+		catcher.spookiePassesMouse = true -- (read by the own view: the mouse on this frame is on the map)
 		Surface.catcher = catcher
 	end
-	if catcher then
+	if catcher and not covered then
 		if catcher:GetFrameLevel() ~= top + 1 then catcher:SetFrameLevel(top + 1) end
 		catcher:Show()
 	end

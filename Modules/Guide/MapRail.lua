@@ -643,7 +643,9 @@ local TILES = {
 	{ { key = "battlemaster", name = "Battlemasters", file = function() return KindIcon("battlemaster") end, sq = true },
 		{ key = "anvil", name = "Anvils and forges", file = function() return KindIcon("anvil") end, sq = true, also = "forge" },
 		{ key = "moonwell", name = "Moonwells", file = function() return KindIcon("moonwell") end, sq = true },
-		{ key = "portal", name = "Portal trainers", file = function() return KindIcon("portal") end, sq = true } },
+		{ key = "portal", name = "Portal trainers", file = function() return KindIcon("portal") end, sq = true },
+		-- (a rogue's poison vendors, as a mage's portal trainers: their layer exists for rogues only, 2026-12-22)
+		{ key = "poison", name = "Poison vendors", file = function() return KindIcon("poison") end, sq = true } },
 }
 
 -- The layer a tile reads (its own key; a trainers tile's layer carries its group's scope, Places.lua).

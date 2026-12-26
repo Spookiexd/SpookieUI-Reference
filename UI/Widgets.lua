@@ -1380,6 +1380,11 @@ function Widgets.RingIcon(parent, size, level)
 		if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
 		if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
 	end
-	function f:SetIcon(texture) self.icon:SetTexture(texture) end
+	-- used: how much of the texture's width and height the picture fills, when not all (Blizzard's calendar sheets: 0.7109)
+	function f:SetIcon(texture, used)
+		self.icon:SetTexture(texture)
+		used = used or 1
+		self.icon:SetTexCoord(ICON_TRIM * used, (1 - ICON_TRIM) * used, ICON_TRIM * used, (1 - ICON_TRIM) * used)
+	end
 	return f
 end

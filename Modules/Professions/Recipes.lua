@@ -85,6 +85,7 @@ local state = {
 	selected = {},  -- view -> element key
 	folded = {},    -- view -> { group = true / false } (nil: the group's default)
 	place = {},     -- view -> the chosen place on the plate
+	left = nil,     -- where the window was when it closed (Leave)
 }
 R.state = state
 
@@ -1268,6 +1269,8 @@ local function Build()
 	local list = L.New(content, LIST.w, LIST.h, {
 		init = InitRow,
 		onClick = function(e, _, row)
+			-- the crates tab: a crate or a Favor buy to the chat line or the AH's search box (Crates.lua C.LinkClick)
+			if state.view == "crates" and C.LinkClick(C.ElementItem(e)) then return end
 			if e.recipe and ((IsModifiedClick and IsModifiedClick("CHATLINK")) or IsShiftKeyDown()) then
 				local link = LinkOf(e.recipe)
 				if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
@@ -1308,6 +1311,7 @@ local function Build()
 	f:HookScript("OnShow", Guard(function() R.LiveEvents(true) end))
 	f:SetScript("OnHide", Guard(function()
 		R.LiveEvents(false)
+		R.Leave()
 		state.search = ""
 		if frame.search:GetText() ~= "" then frame.search:SetText("") end
 		if state.mode == "alone" then state.mode = nil end
@@ -1668,17 +1672,38 @@ local function OpeningView(docked)
 	if P.CratesOn() or not P.WindowOn() then return "crates" end
 	return nil -- the profession tabs alone and no profession: nothing to open
 end
+
+-- (0.99.525, report 20261215-000044: "...") Closed and opened again within BACK_FOR seconds: the same
+-- tab - a profession you do not have too - with its search and its scroll; the chosen recipe is kept per tab anyway.
+-- Not when Blizzard's window has another profession open by then: that one was asked for.
+local BACK_FOR = 600
+function R.Leave()
+	if not (frame and state.view) then return end
+	state.left = { at = GetTime(), view = state.view, search = state.search, line = P.OpenLine() or state.leftLine,
+		scroll = Plain(frame.list.scroll:GetVerticalScroll(), "number") or 0 }
+end
+local function Back(docked)
+	local left = state.left
+	if not left or GetTime() - left.at > BACK_FOR then return nil end
+	if docked and left.line and P.OpenLine() and P.OpenLine() ~= left.line then return nil end
+	if left.view == "crates" then return P.CratesOn() and left or nil end
+	return P.WindowOn() and IsLine(left.view) and P.LineInfo(left.view) ~= nil and left or nil
+end
 local NO_VIEW = "Recipes: learn a profession at a trainer to see its recipes here."
 R.OpeningView = OpeningView
 
-local function Show(mode, view, animate)
+-- again: opened by its tab or key, so it may go back to where it was; a certain recipe asked for goes there.
+local function Show(mode, view, animate, again)
+	local back = again and Back(mode == "docked") or nil
+	if back then view = back.view end
 	state.mode = mode
+	state.leftLine = P.OpenLine() -- (Blizzard's window may be gone before ours hides)
 	if mode == "docked" then Dock() else PlaceAlone() end
 	if IsLine(view) and not P.MyProfession(view) then state.extra = view end
 	state.view = view
 	state.lastView = view
-	state.search = ""
-	if (Plain(frame.search:GetText(), "string") or "") ~= "" then frame.search:SetText("") end
+	state.search = back and back.search or ""
+	if (Plain(frame.search:GetText(), "string") or "") ~= state.search then frame.search:SetText(state.search) end
 	Motion.Stop(frame.content, "swap")
 	ContentX(0)
 	frame.content:SetAlpha(1)
@@ -1688,6 +1713,10 @@ local function Show(mode, view, animate)
 	frame:Show()
 	Layer()
 	R.Redraw("replace")
+	if back then L.SetScroll(frame.list, back.scroll) end
+	-- (0.99.525, report 20261215-000023: the profit card of Blizzard's form stood on our recipe's NPC. The card hides
+	-- under a window of ours it knows - this one is made on its first opening, after the card last looked.)
+	if ns.ProfessionProfit and ns.ProfessionProfit.Update then ns.ProfessionProfit.Update() end
 	R.PaintTab()
 	if animate and not Calm() then
 		frame:SetAlpha(0)
@@ -1705,7 +1734,7 @@ function R.OpenDocked(animate)
 	local view = OpeningView(true)
 	if view == nil then ns.Print(NO_VIEW) return false end
 	if not Build() then return false end
-	Show("docked", view, animate)
+	Show("docked", view, animate, true)
 	R.RaiseTab()
 	return true
 end
@@ -1751,7 +1780,7 @@ function R.ToggleAlone()
 	local view = OpeningView(false)
 	if view == nil then ns.Print(NO_VIEW) return end
 	if not Build() then return end
-	Show("alone", view, false)
+	Show("alone", view, false, true)
 end
 
 --------------------------------------------------------------------------------
@@ -1887,7 +1916,8 @@ end)
 -- while the window waits for an item (RecipesDetail.lua D.Wait).
 local LaterRedraw = ns.Debounce(0.25, Guard(function() if Shown() then R.Redraw("refresh") end end))
 local liveEvents = CreateFrame("Frame")
-local LIVE_EVENTS = { "CURRENCY_DISPLAY_UPDATE", "UPDATE_FACTION", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }
+-- (the Auction House opening or closing: the crates tab's Buy comes and goes, Crates.lua)
+local LIVE_EVENTS = { "CURRENCY_DISPLAY_UPDATE", "UPDATE_FACTION", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
 local function Valid(event) return not (C_EventUtils and C_EventUtils.IsEventValid) or C_EventUtils.IsEventValid(event) end
 function R.LiveEvents(on) -- the window's OnShow (true) and OnHide (false)
 	liveEvents:UnregisterAllEvents()
@@ -1914,7 +1944,8 @@ liveEvents:SetScript("OnEvent", function(_, event, arg1)
 		if state.view == "crates" then R.Redraw("refresh") end -- Fill crate greys / comes back at once
 		return
 	end
-	if (event == "CURRENCY_DISPLAY_UPDATE" or event == "UPDATE_FACTION") and state.view ~= "crates" then return end
+	if (event == "CURRENCY_DISPLAY_UPDATE" or event == "UPDATE_FACTION" or event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED")
+		and state.view ~= "crates" then return end
 	LaterRedraw()
 end)
 if ns.Bags and ns.Bags.OnDelayed then ns.Bags.OnDelayed(function() if Shown() then LaterRedraw() end end) end

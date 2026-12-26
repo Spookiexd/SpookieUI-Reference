@@ -29,7 +29,9 @@
 -- Coin: the loot slot names no amount. The amount is the GetMoney rise (PLAYER_MONEY) while that window is open, or
 -- within COIN_GRACE seconds after it closed - exactly what reached the player (a group's share, auto loot too; the
 -- "You loot" line would add only timers, 0.99.191). Windows with a coin slot queue up (first in, first paid, each until its own deadline), so a corpse looted right after
--- another does not take its coin. /spookie probe farm shows the last window read.
+-- another does not take its coin. A share of what another in the group looted comes with no window: a rise within
+-- COIN_GRACE of a money line (CHAT_MSG_MONEY), before or after it, counts in the record only (what dropped it is not
+-- known, so no source gets it). Other money (a vendor, a quest) has no such line. /spookie probe farm shows the last window read.
 -- Place: a cave's or building's own map (C_Map's Micro or Dungeon type in the open world, e.g. Jangolode Mine) goes up
 -- to its zone, so one zone is one place (inside an instance the client gives no map at all).
 -- Place: the player's map (C_Map.GetBestMapForUnit) and position at loot time, as "uiMapID"; inside an instance the
@@ -59,6 +61,9 @@
 -- A record that is not a table, or lacks its tries, src or places, is dropped when the file is read (a damaged file).
 -- Pauses (paused time is no farming time; loot while paused still counts): AFK or dead pause at once. A rest area (a
 -- city, an inn) pauses only after REST_IDLE seconds without loot, from the last loot - fishing in a city is farming.
+-- A pause by hand (R.Pause, the user 2026-12-22) ends only by hand (R.Continue), never by coming back from AFK or a death, and
+-- while it lasts nothing counts: not a kill, not the loot of a corpse killed before it, not the coin (Held). A creature
+-- killed in the pause counts nothing afterwards either (entry.silent).
 -- A session left running at a logout or /reload goes on after it (the time away is paused; after a crash, from its
 -- last loot) unless the player was away longer than STALE or another character logs in: then it ends where it was left.
 -- A session's kind is the one it was started for (R.Start(kind)), else R.SessionKind works it out.
@@ -265,14 +270,18 @@ function R.ActiveSeconds(rec, now)
 	return math.max(0, stop - rec.start - paused)
 end
 
--- Why a running session counts no time now: "afk", "dead", "rest" or nil.
+-- Why a running session counts no time now: "hand", "wait" (no kill yet), "afk", "dead", "rest" or nil.
 function R.PausedWhy(rec, now)
 	if not rec or rec.stop then return nil end
+	if rec.pausedAt and rec.pauseWhy == "hand" then return "hand" end
 	if rec.waiting then return "wait" end
 	if rec.pausedAt then return rec.pauseWhy end
 	if RestIdle(rec, now or Now()) > 0 then return "rest" end
 	return nil
 end
+
+-- Whether a record is paused by hand: nothing counts into it.
+local function Held(rec) return rec.pausedAt ~= nil and rec.pauseWhy == "hand" and not rec.stop end
 
 -- The rest-area pause up to now made paused time (its idle clock goes on from now).
 local function FoldRest(rec, now)
@@ -314,7 +323,7 @@ local SetSessionEvents -- below
 -- clock (RestIdle).
 function R.CheckPause(now)
 	local rec = R.Running()
-	if not rec then return end
+	if not rec or Held(rec) then return end -- (a pause by hand ends only by hand)
 	now = now or Now()
 	local resting = Plain(Call(IsResting), "boolean") == true
 	local reason
@@ -344,9 +353,36 @@ end
 
 local enabled = false
 
+-- Pauses the running session by hand; an AFK or death pause under way becomes one. Returns the session or nil.
+function R.Pause()
+	local rec = R.Running()
+	if not rec or Held(rec) then return rec end
+	local now = Now()
+	if not rec.pausedAt then
+		FoldRest(rec, now)
+		rec.pausedAt = now
+	end
+	rec.pauseWhy = "hand"
+	Changed()
+	return rec
+end
+
+-- Goes on after a pause by hand (still AFK or dead: that pause starts now).
+function R.Continue()
+	local rec = R.Running()
+	if not rec or not Held(rec) then return rec end
+	local now = Now()
+	rec.paused = (rec.paused or 0) + math.max(0, now - rec.pausedAt)
+	rec.pausedAt, rec.pauseWhy, rec.restSince = nil, nil, nil
+	R.CheckPause(now)
+	Changed()
+	return rec
+end
+
 -- Starts a session (the running one when there is one). nil while the feature is off. kind: what the player sets out
--- to farm (a kind letter, the window's tab), kept as the session's kind; without it R.SessionKind works it out.
-function R.Start(kind)
+-- to farm (a kind letter), kept as the session's kind; without it R.SessionKind works it out. farm: { key, name } of the
+-- farm it was started at (Farms.lua), or nil.
+function R.Start(kind, farm)
 	if not enabled then return nil end
 	local running = R.Running()
 	if running then return running end
@@ -354,6 +390,7 @@ function R.Start(kind)
 	local rec = NewRecord(saved)
 	-- (waiting: its clock starts at the first kill, skin, node or catch - ReadLoot - so getting ready is no farming time)
 	rec.start, rec.paused, rec.kind, rec.waiting = Now(), 0, type(kind) == "string" and kind or nil, true
+	if type(farm) == "table" and farm.name then rec.farm = { key = farm.key, name = farm.name } end
 	rec.char = ns.CharacterKey and ns.Call(ns.CharacterKey) or nil -- (another character never resumes it)
 	saved.sessions[#saved.sessions + 1] = rec
 	saved.current = rec.id
@@ -408,6 +445,16 @@ function R.Stop(at)
 	end
 	Changed()
 	return rec
+end
+
+-- Ends the running session into the history (an empty one is not kept) and starts from zero at the same farm.
+function R.Reset()
+	local rec = R.Running()
+	if not rec then return nil end
+	local kind, farm = rec.kind, rec.farm
+	local kept = R.Stop()
+	if kept and Empty(kept) then R.Delete(kept.id) end
+	return R.Start(kind, farm)
 end
 
 --------------------------------------------------------------------------------
@@ -526,6 +573,8 @@ local claims, claimOrder = {}, {}  -- GUID -> { kind, serial }: what a gathering
 local windowSerial = 1
 local coinQueue = {} -- { entry, untilAt (nil while its window is open) }, oldest first
 local lastMoney
+local shareUntil -- a money line came: a rise until then is loot
+local spare      -- { coin, untilAt }: a rise no window waits for, until its money line comes
 
 R.last = nil -- the last window read, for /spookie probe farm
 
@@ -577,7 +626,11 @@ end
 -- The summed totals too, while they are kept (a counted record's source with a try).
 local function Live(entry) return totals and entry.rec.count ~= false and not entry.noTry end
 
+-- Whether a window's entry counts nothing now: its record is paused by hand, or it was made in such a pause.
+local function Silent(entry) return entry.silent or Held(entry.rec) end
+
 local function AddTry(entry, kind, place, point)
+	if Silent(entry) then return end
 	local rec = entry.rec
 	rec.tries[kind] = (rec.tries[kind] or 0) + 1
 	rec.places[place] = (rec.places[place] or 0) + 1
@@ -591,6 +644,7 @@ local function AddTry(entry, kind, place, point)
 end
 
 local function AddItem(entry, id, count, first)
+	if Silent(entry) then return end
 	local rec = entry.rec
 	rec.items[id] = (rec.items[id] or 0) + count
 	if entry.noTry then return end
@@ -601,6 +655,7 @@ local function AddItem(entry, id, count, first)
 end
 
 local function AddCoin(entry, copper)
+	if Silent(entry) then return end
 	local rec = entry.rec
 	rec.coin = (rec.coin or 0) + copper
 	if entry.noTry then return end
@@ -731,6 +786,7 @@ end
 local function NewEntry(saved, skey, srcKey, kind, place, point, noTry)
 	local entry = { rec = Target(saved, place), srcKey = srcKey, items = {}, noTry = noTry }
 	Ring(seen, seenOrder, skey, entry)
+	if Held(entry.rec) then entry.silent = true return entry end -- (no try, no clock, no last loot)
 	if not entry.noTry then AddTry(entry, kind, place, point) end
 	local rec = entry.rec
 	if rec.waiting and not rec.stop then
@@ -870,10 +926,13 @@ local function ReadLoot()
 			entry = { rec = Target(saved, place), srcKey = s.srcKey, items = {} }
 			Ring(seen, seenOrder, s.key, entry)
 			local rec, id = entry.rec, tonumber(s.srcKey:sub(2))
-			if rec.items[id] then rec.items[id] = rec.items[id] > 1 and rec.items[id] - 1 or nil end
-			local own = Totals(rec.src, s.srcKey)
-			own.t = own.t + 1
-			if Live(entry) then local t = Totals(totals, s.srcKey) t.t = t.t + 1 end
+			entry.silent = Held(rec) or nil
+			if not entry.silent then
+				if rec.items[id] then rec.items[id] = rec.items[id] > 1 and rec.items[id] - 1 or nil end
+				local own = Totals(rec.src, s.srcKey)
+				own.t = own.t + 1
+				if Live(entry) then local t = Totals(totals, s.srcKey) t.t = t.t + 1 end
+			end
 		elseif not entry then
 			entry = NewEntry(saved, s.key, s.srcKey, s.kind, place, point, s.locked)
 		end
@@ -895,6 +954,24 @@ local function ReadLoot()
 	Changed()
 end
 
+-- A share of another's loot: in the session or the place's day, under no source.
+local function AddShare(copper)
+	local rec = Target(Saved(), (Place()))
+	if Held(rec) then return end
+	rec.coin = (rec.coin or 0) + copper
+	Changed()
+end
+
+-- The game says money was looted (the player's own, or a share). Only that it came is used, so a secret line works too;
+-- the amount is the GetMoney rise, so nothing counts twice.
+local function OnMoneyLine()
+	local nowT = GetTime()
+	shareUntil = nowT + R.COIN_GRACE
+	local held = spare
+	spare = nil
+	if held and nowT <= held.untilAt then AddShare(held.coin) end
+end
+
 -- The coin of the oldest window still waiting (open, or closed less than COIN_GRACE ago): the GetMoney rise.
 local function OnMoney()
 	local money = Plain(Call(GetMoney), "number")
@@ -905,7 +982,15 @@ local function OnMoney()
 	local nowT = GetTime()
 	while coinQueue[1] and coinQueue[1].untilAt and nowT > coinQueue[1].untilAt do table.remove(coinQueue, 1) end
 	local p = table.remove(coinQueue, 1)
-	if not p then return end
+	if not p then
+		if shareUntil and nowT <= shareUntil then
+			AddShare(delta)
+		else
+			local held = spare and nowT <= spare.untilAt and spare.coin or 0
+			spare = { coin = held + delta, untilAt = nowT + R.COIN_GRACE }
+		end
+		return
+	end
 	p.entry.coin, p.entry.queued = true, nil
 	AddCoin(p.entry, delta)
 	if R.last then R.last.coin = delta end
@@ -925,7 +1010,7 @@ end
 -- Events: loot and casts while the feature is on; the pause states and the logout only while a session runs
 --------------------------------------------------------------------------------
 
-local LOOT_EVENTS = { "LOOT_READY", "LOOT_CLOSED", "PLAYER_MONEY", "CHAT_MSG_LOOT" }
+local LOOT_EVENTS = { "LOOT_READY", "LOOT_CLOSED", "PLAYER_MONEY", "CHAT_MSG_MONEY", "CHAT_MSG_LOOT" }
 local SESSION_EVENTS = { "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST", "PLAYER_UPDATE_RESTING", "PLAYER_LOGOUT" }
 
 local frame = CreateFrame("Frame")
@@ -937,6 +1022,8 @@ frame:SetScript("OnEvent", Guard(function(_, event, a1, _, a3)
 		OnClosed()
 	elseif event == "PLAYER_MONEY" then
 		OnMoney()
+	elseif event == "CHAT_MSG_MONEY" then
+		OnMoneyLine()
 	elseif event == "CHAT_MSG_LOOT" then
 		OnLootLine(a1)
 	elseif event == "UNIT_HEALTH" then
@@ -997,6 +1084,7 @@ end
 
 local function ForgetLoot()
 	lastCast, fishCast = nil, nil
+	shareUntil, spare = nil, nil
 	wipe(coinQueue)
 	wipe(waiting)
 	wipe(seen)

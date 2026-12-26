@@ -167,6 +167,7 @@ local pendingDing -- the level just completed, until the next /played answer
 local listeners = {}
 local questListeners = {} -- told of each turn-in (the pet bar drops a gain of the same moment)
 local active = false
+local Flush -- (the five-minute points, below: deals the time since its last call, and adds XP to the point of now)
 
 local function Notify()
 	for _, fn in ipairs(listeners) do fn() end
@@ -250,6 +251,7 @@ local function OnXP()
 		ring:Add(delta, t)
 		local s = Session()
 		s.xp = (s.xp or 0) + delta
+		Flush(delta)
 		lastDelta, lastDeltaAt = delta, t
 		if killPendingAt and t - killPendingAt < 0.5 then TakeFallback(delta, t) end
 		killPendingAt = nil
@@ -403,6 +405,7 @@ local function OnPlayed(total, thisLevel)
 	if issecret(total) or issecret(thisLevel) or type(total) ~= "number" or type(thisLevel) ~= "number" then return end
 	local s = Session()
 	s.played = { total = total, level = thisLevel, at = XPRate.now() }
+	Flush() -- (the points' clock is played time: from here it runs)
 	local startedAt = total - thisLevel
 	local rec = XPRate.History(nil, true)
 	if rec then
@@ -427,6 +430,114 @@ function XPRate.Played()
 end
 
 --------------------------------------------------------------------------------
+-- Five-minute points (0.99.622): XP and Away seconds for every five minutes of PLAYED time, kept seven days. The
+-- leveling window's graph will read them (XPRate.Points); nothing draws them yet - this version only records, so the
+-- history is there when the window comes.
+--   SpookieUIDB.xpPoints[guid] = { n = { [index] = { x = XP, a = Away seconds, at = server time, l = level } },
+--                                  trace = { since, flushes, pruned, last } }       index = floor(played / 300)
+-- No ticker: the time since the last hand-out is dealt to the points it ran through whenever XP comes, Away starts
+-- or ends, the /played answer comes, at logout and when the points are read. A point that got time but no XP is
+-- kept (it is "no XP" in the graph, or Away by its seconds).
+--------------------------------------------------------------------------------
+
+local POINT, POINT_KEEP, POINT_SPAN_MAX = 300, 7 * 86400, 12 * 3600
+local flushAt, pendingXP = nil, 0
+XPRate.POINT, XPRate.POINT_KEEP = POINT, POINT_KEEP
+
+local function PointStore(create)
+	if type(SpookieUIDB) ~= "table" then return nil end
+	local guid = GUID()
+	if not guid then return nil end
+	if type(SpookieUIDB.xpPoints) ~= "table" then
+		if not create then return nil end
+		SpookieUIDB.xpPoints = {}
+	end
+	local all = SpookieUIDB.xpPoints
+	if type(all[guid]) ~= "table" or type(all[guid].n) ~= "table" then
+		if not create then return nil end
+		all[guid] = { n = {}, trace = { since = XPRate.now(), flushes = 0, pruned = 0 } }
+	end
+	if type(all[guid].trace) ~= "table" then all[guid].trace = { since = XPRate.now(), flushes = 0, pruned = 0 } end
+	return all[guid]
+end
+
+Flush = function(xp)
+	pendingXP = pendingXP + (xp or 0)
+	local total = XPRate.Played()
+	if not total then return end -- no /played answer yet: the time and the XP wait for it
+	local store = PointStore(true)
+	if not store then return end
+	local now = XPRate.now()
+	local away = Session().afkSince ~= nil
+	local span = flushAt and math.max(0, now - flushAt) or 0
+	flushAt = now
+	if span > POINT_SPAN_MAX then span = 0 end -- a clock that jumped: no time is dealt
+	local level = last.level
+	local p = math.max(0, total - span)
+	local index, turns = math.floor(p / POINT), 0
+	repeat
+		local edge = math.min(total, (index + 1) * POINT)
+		local point = store.n[index]
+		if type(point) ~= "table" then
+			point = { x = 0, a = 0 }
+			store.n[index] = point
+		end
+		point.at, point.l = now, level or point.l
+		if away and edge > p then point.a = math.min(POINT, (point.a or 0) + (edge - p)) end
+		p, index, turns = edge, index + 1, turns + 1
+	until p >= total or turns > 200
+	if pendingXP > 0 then
+		local at = math.floor(total / POINT)
+		local point = store.n[at]
+		if type(point) ~= "table" then
+			point = { x = 0, a = 0, at = now, l = level }
+			store.n[at] = point
+		end
+		point.x = (point.x or 0) + pendingXP
+		pendingXP = 0
+	end
+	store.trace.flushes, store.trace.last = (store.trace.flushes or 0) + 1, now
+end
+
+-- Points older than seven days go, for every character (at a login).
+local function PrunePoints()
+	local all = type(SpookieUIDB) == "table" and SpookieUIDB.xpPoints
+	if type(all) ~= "table" then return end
+	local cut = XPRate.now() - POINT_KEEP
+	for _, store in pairs(all) do
+		if type(store) == "table" and type(store.n) == "table" then
+			local gone = 0
+			for index, point in pairs(store.n) do
+				if type(point) ~= "table" or (point.at or 0) < cut then
+					store.n[index] = nil
+					gone = gone + 1
+				end
+			end
+			if type(store.trace) == "table" then store.trace.pruned = (store.trace.pruned or 0) + gone end
+		end
+	end
+end
+
+-- A character's points (this one when guid is nil), oldest first: { { index, xp, away, level, at } }. This
+-- character's time is dealt first, so the last point is up to date.
+function XPRate.Points(guid)
+	local mine = GUID()
+	if not guid or guid == mine then Flush() end
+	local all = type(SpookieUIDB) == "table" and SpookieUIDB.xpPoints
+	local store = type(all) == "table" and all[guid or mine or ""]
+	local out = {}
+	if type(store) == "table" and type(store.n) == "table" then
+		for index, point in pairs(store.n) do
+			if type(point) == "table" then
+				out[#out + 1] = { index = index, xp = point.x or 0, away = point.a or 0, level = point.l, at = point.at }
+			end
+		end
+	end
+	table.sort(out, function(a, b) return a.index < b.index end)
+	return out
+end
+
+--------------------------------------------------------------------------------
 -- What the bar and its tooltip read
 --------------------------------------------------------------------------------
 
@@ -438,6 +549,26 @@ function XPRate.Session()
 	local t = XPRate.now()
 	local away = (s.afk or 0) + (s.afkSince and math.max(0, t - s.afkSince) or 0)
 	return math.max(0, t - (s.start or t) - away), s.xp or 0, s.afkSince ~= nil
+end
+
+-- XP per hour of the whole session, Away left out (0.99.622; the leveling window's number): nil for the first two
+-- minutes after a login or a reset, when one turn-in would read as an absurd pace and none as 0.
+function XPRate.SessionRate()
+	local seconds, xp = XPRate.Session()
+	if not ring.started or XPRate.clock() - ring.started < WARMUP or seconds < WARMUP then return nil end
+	return xp / seconds * 3600
+end
+
+-- The session from zero (its time, XP and money); the /played answer and an Away that is on stay.
+function XPRate.ResetSession()
+	local old = Session()
+	local played, away = old.played, old.afkSince ~= nil
+	Flush()
+	local s = XPRate.NewSession()
+	s.played = played
+	if away then s.afkSince = XPRate.now() end
+	Notify()
+	return s
 end
 
 -- XP per hour (the option's window), nil while warming up.
@@ -552,12 +683,14 @@ events:SetScript("OnEvent", Guard(function(_, event, ...)
 	if event == "PLAYER_XP_UPDATE" then
 		OnXP()
 	elseif event == "PLAYER_FLAGS_CHANGED" then
+		Flush() -- (the time up to here was Away or not, as it stood before this change)
 		SyncAway()
 		Notify()
 	elseif event == "PLAYER_LOGOUT" then
 		-- A reload (or a logout): the ring rides along in the saved session.
 		local s = SpookieUIDB and type(SpookieUIDB.xpSession) == "table" and SpookieUIDB.xpSession
 		if s and ring.started then s.ring = ring:Save() end
+		Flush()
 	elseif event == "PLAYER_LEVEL_UP" then
 		local level = ...
 		if type(level) == "number" and not issecret(level) then pendingDing = level - 1 end
@@ -572,6 +705,7 @@ events:SetScript("OnEvent", Guard(function(_, event, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		local initialLogin = ...
 		if initialLogin == true then
+			PrunePoints()
 			XPRate.NewSession()
 			ring:Start(XPRate.clock())
 		else
@@ -617,7 +751,9 @@ function XPRate.ResetForTest()
 	killXP, lastDelta, lastDeltaAt, killPendingAt, pendingDing = nil, nil, nil, nil, nil
 	questAt, fallback = nil, nil
 	last.xp, last.max, last.level = nil, nil, nil
+	flushAt, pendingXP = nil, 0
 end
+XPRate.PrunePointsForTest = function() PrunePoints() end
 XPRate.HandlerForTest = function() return events:GetScript("OnEvent") end
 XPRate.SetPendingDing = function(level) pendingDing = level end
 

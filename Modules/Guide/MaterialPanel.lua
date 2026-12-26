@@ -77,6 +77,27 @@ function MP.Fit(farms, room)
 	return out
 end
 
+-- The nearest vendor of your side or neutral that sells the item (Data/ReagentVendors.lua: classic-db's vendor lists),
+-- as a world point - or nil. 2026-12-22, the user searching Deathweed: "..." - a vendor's item is
+-- bought: "Buy it" comes first, with the vendor's name.
+function MP.NearestSeller(itemID)
+	local data = ns.Data and ns.Data.ReagentVendors
+	local list = data and data.items and itemID and data.items[itemID]
+	local Nav = ns.Nav
+	if not (list and Nav and Nav.Measure) then return nil end
+	local side = ns.MySide and ns.MySide() or nil
+	local best, least
+	for token in list:gmatch("[^,]+") do
+		local v = data.vendors[tonumber(token:match("%d+"))]
+		if v and (v[2] == "N" or v[2] == side) then
+			local place = { c = v[3], wx = v[4], wy = v[5], wz = v[6], title = v[1] }
+			local yards = Nav.Measure(place)
+			if yards and (not least or yards < least) then best, least = place, yards end
+		end
+	end
+	return best
+end
+
 local function Build(p)
 	local W, F = ns.FindWorld, ns.MapFind
 	local frame = CreateFrame("Frame", nil, p.frame)
@@ -137,7 +158,7 @@ local function Build(p)
 	end
 
 	-- What one can do
-	for index = 1, 4 do
+	for index = 1, 5 do
 		local b = CreateFrame("Button", nil, frame)
 		b:SetSize(WIDTH - 16, ACTION)
 		b:SetPoint("TOPLEFT", 8, -(HEAD + 2 + (index - 1) * ACTION))
@@ -153,6 +174,14 @@ local function Build(p)
 		b:SetScript("OnClick", Guard(function(self) if self.act then self.act() end end))
 		m.actions[index] = b
 	end
+
+	-- What its drops need (W.Needs: "Needs Cenarion Beacon in your bags, in Felwood"), under what one can do
+	local need = Rail.Font(frame, "GameFontHighlightSmall")
+	need:SetWidth(WIDTH - PAD * 2)
+	need:SetJustifyH("LEFT")
+	need:SetTextColor(W.NEED_COLOR[1], W.NEED_COLOR[2], W.NEED_COLOR[3])
+	need:Hide()
+	m.need = need
 
 	-- The farms
 	local back = CreateFrame("Button", nil, frame)
@@ -179,6 +208,7 @@ local function Build(p)
 		GameTooltip:AddLine(f.name, Rail.White())
 		GameTooltip:AddLine((f.level and (f.level .. "  ") or "") .. (f.where or ""), Rail.Grey())
 		GameTooltip:AddLine(W.SourceLine(f.src, entry.name), Rail.White())
+		W.NeedLine(GameTooltip, entry.world.id)
 		if f.kind == "closed" then GameTooltip:AddLine("Not open yet", 1, 0.5, 0.25)
 		elseif f.place then GameTooltip:AddLine("Click: show on the map", Rail.Green()) end
 		GameTooltip:Show()
@@ -262,6 +292,13 @@ local function Build(p)
 			if not best and f.kind ~= "closed" and f.place then best = f end
 		end
 		local list = {}
+		local seller = MP.NearestSeller(item.id)
+		if seller then
+			list[#list + 1] = { ICONS .. "INV_Misc_Coin_02", "Buy it", seller.title, function()
+				p.GuideTo(seller, seller.title)
+				F.Glide(seller, nil, Cover())
+			end }
+		end
 		if #farms > 0 then
 			list[#list + 1] = { ICONS .. "Ability_Tracking", "Show farms", open > 0 and (open == 1 and "1 place" or open .. " places") or "", function() m.Show("farms") end }
 		end
@@ -285,9 +322,7 @@ local function Build(p)
 		local farming, recorder = ns.FarmWindow, ns.FarmRecorder
 		if farming and recorder and recorder.Enabled and recorder.Enabled() and #farms > 0 then
 			list[#list + 1] = { ICONS .. "INV_Misc_Bag_10", "Open in Farming", "", function()
-				farming.Open("all")
-				local f = farming.Frame and farming.Frame()
-				if f and f.search then f.search:SetText(entry.name) end
+				farming.Open("farms", entry.name)
 			end }
 		end
 		for index, b in ipairs(m.actions) do
@@ -300,7 +335,16 @@ local function Build(p)
 				b.act = a[4]
 			end
 		end
-		return HEAD + 2 + #list * ACTION + 10
+		local height = HEAD + 2 + #list * ACTION + 10
+		local text = W.Needs(item.id)
+		need:SetShown(text ~= nil)
+		if text then
+			need:ClearAllPoints()
+			need:SetPoint("TOPLEFT", PAD, -(height - 4))
+			need:SetText(text)
+			height = height + (Plain(need:GetStringHeight(), "number") or 12) + 8
+		end
+		return height
 	end
 
 	-- the height there is under the panel's top: to the map's edge, or to the screen's
@@ -360,6 +404,7 @@ local function Build(p)
 		for _, b in ipairs(m.actions) do b:Hide() end
 		for _, row in ipairs(m.rows) do row:Hide() row.farm = nil end
 		for _, h in ipairs(m.heads) do h.text:Hide() h.glass:Hide() end
+		need:Hide()
 		back:SetShown(onFarms)
 		guide:SetShown(onFarms)
 		frame:SetHeight(onFarms and Farms(farms) or Home(farms))

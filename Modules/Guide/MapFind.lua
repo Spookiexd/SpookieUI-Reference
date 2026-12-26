@@ -197,6 +197,7 @@ local function WorldTip(row, e, frame)
 		-- (0.99.522: the list and the prices are in its panel - here the best farm alone)
 		local farm = e.farm
 		GameTooltip:AddLine(W.SourceLine(farm.src, farm.name), Rail.White())
+		if hit.kind == "i" then W.NeedLine(GameTooltip, hit.id) end
 		if farm.where then GameTooltip:AddLine(farm.where, Rail.Grey()) end
 		if farm.kind == "closed" then GameTooltip:AddLine("Not open yet", 1, 0.5, 0.25) end
 		GameTooltip:AddLine("Click: price and farms", Rail.Green())
@@ -206,6 +207,7 @@ local function WorldTip(row, e, frame)
 	end
 	GameTooltip:AddLine(hit.title or W.KindWord(hit), Rail.Grey())
 	if hit.kind == "i" then
+		W.NeedLine(GameTooltip, hit.id)
 		local shown = 0
 		for _, src in ipairs(W.Sources(hit.id)) do
 			local source = W.SourceHit(src)
@@ -972,10 +974,10 @@ local function MapSafe(rest)
 	local part, value = (rest or ""):lower():match("^%s*(%S*)%s*(%S*)")
 	local known = { all = true, city = true, trace = true }
 	for _, p in ipairs(Surface.SAFE_PARTS) do known[p] = true end
-	known.ownframe = true -- (an opt-in, not a part: SpookieUI Map's own view, plan F1; true / false, read at the map's start)
+	known.ownframe = true -- (not a part: SpookieUI Map's own view, off until chosen; MapSurface.lua OwnFrameOn, read at the map's start)
 	if part ~= "" and known[part] then
 		local on = value ~= "off" and value ~= "0"
-		if part == "city" or part == "ownframe" then safe[part] = on else safe[part] = on or nil end
+		if part == "ownframe" then Surface.SetOwnFrame(on) elseif part == "city" then safe[part] = on else safe[part] = on or nil end
 		if part == "trace" and on then ns.Print("map safe mode: trace on. Type /chatlog, open the map; after a crash the last 'map ...' line in Logs\\WoWChatLog.txt names the step.") end
 	elseif part ~= "" then
 		ns.Print("map safe mode: parts are " .. table.concat(Surface.SAFE_PARTS, ", ") .. ", all, city, trace; ownframe on|off")
@@ -985,7 +987,7 @@ local function MapSafe(rest)
 	for _, p in ipairs(Surface.SAFE_PARTS) do if safe.all or safe[p] then off[#off + 1] = p end end
 	ns.Print(("map safe mode: off everywhere: %s; all new parts off inside cities: %s; trace %s; own frame %s. /reload after a change."):format(
 		#off > 0 and table.concat(off, ", ") or "none", safe.city == true and "yes" or "no", safe.trace and "on" or "off",
-		(safe.ownframe == true and not safe.all) and "on" or "off"))
+		Surface.OwnFrameOn() and "on" or "off"))
 end
 ns.Slash.Register("mapsafe", function(rest) Guard(MapSafe)(rest) end, "Map safe mode: switch parts of the map off", "[part on|off]")
 SLASH_SPOOKIEUIFIND1 = "/find"

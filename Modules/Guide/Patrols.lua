@@ -43,8 +43,13 @@ local hovered         -- { name, x, y } of the marker under the mouse
 local function NameOf(data)
 	if type(data) ~= "table" then return nil end
 	if data.objective or data.found then return data.title end
+	-- 0.99.624 (report 20261224-045055, the Centaur Pariah's "!" at 50.4, 86.7 and the Pariah himself beside the player
+	-- at 43.6, 84.9: "..." - the database has him on a walk of 52 points along that stretch): a quest
+	-- giver's marker shows the path he walks too (AvailableQuests.lua: its title is the giver's name).
+	if data.kind == "availableQuest" then return data.title end
 	return nil
 end
+Patrols.NameOf = NameOf
 local function TargetName(target)
 	if type(target) ~= "table" then return nil end
 	-- (an objective's place: title the quest's, note the mob's; a found thing's: title the thing's)

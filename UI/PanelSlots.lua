@@ -29,6 +29,10 @@
 -- Rules for the windows (each one's file passes them to Slots.Add):
 --   * managed(): the window sits in its default place - never dragged (a dragged window keeps its place, its record),
 --     not docked to a Blizzard window (Recipes over the professions window). Only managed windows take a slot.
+--   * Level with the panel beside it (0.99.526; reports 20261215-035038 and -035054: "..." -
+--     Library Books at the slot's -116 beside a world map the player keeps 50 lower): a Blizzard panel that stands lower
+--     than the manager puts it takes ours down by as much, the nearest one counting; never over or under the screen's
+--     clamps. One that stands higher (a tall panel the manager lifts) changes nothing.
 --   * canMove(): false while it cannot move (the classic spellbook in combat: its secure casting layer cannot follow);
 --     it then keeps its place and its slot, and is placed again when combat ends.
 --   * The window the player just opened always shows: older windows of ours give way first (the oldest closes) when
@@ -108,13 +112,32 @@ local function Ratio(frame)
 	return mine / root
 end
 
--- A Blizzard panel's place as the manager counts it, in UIParent units: from its left edge, its layout width.
+-- ClampUIPanelY: a panel's y from the top of UIParent, its bottom at least `clamp` over the screen's bottom, its top at
+-- least 10 under the screen's top.
+local function ClampY(y, height, clamp, screenTop)
+	local bottom = screenTop + y - height
+	if bottom < clamp then y = y + (clamp - bottom) end
+	if y > MIN_Y then y = MIN_Y end
+	return y
+end
+
+-- How much lower a Blizzard panel stands than the manager puts it (dragged, or placed by what draws it), UIParent units.
+local function DropOf(frame, k)
+	local top, height, screenTop = Num(Read(frame, "GetTop")), Num(Read(frame, "GetHeight")), Num(UIParent:GetHeight())
+	if not (top and height and screenTop) then return 0 end
+	local want = ClampY(Layout("TOP_OFFSET") + (Num(PanelAttr(frame, "yoffset")) or 0), height * k,
+		Num(PanelAttr(frame, "bottomClampOverride")) or BOTTOM_CLAMP, screenTop)
+	local drop = want - (top * k - screenTop)
+	return drop > 2 and drop or 0
+end
+
+-- A Blizzard panel's place as the manager counts it, in UIParent units: from its left edge, its layout width; and its drop.
 local function BlizzardSpan(frame)
 	local k, left = Ratio(frame), Num(Read(frame, "GetLeft"))
 	local width = Num(PanelAttr(frame, "width")) or Num(Read(frame, "GetWidth"))
 	if not (k and left and width) then return nil end
 	width = width + (Num(PanelAttr(frame, "extraWidth")) or 0)
-	return { l = left * k, r = (left + width) * k, frame = frame }
+	return { l = left * k, r = (left + width) * k, frame = frame, drop = DropOf(frame, k) }
 end
 
 -- Blizzard's shown panels (into out) and whether a fullscreen one shows. Should GetUIPanel refuse addon code (not
@@ -205,16 +228,25 @@ local function LeastCovered(spans, win, screen)
 	return best
 end
 
--- ClampUIPanelY: y from the top of UIParent.
-local function SlotY(win, screen)
-	local y = screen.topOffset + win.yoff
-	local bottom = screen.top + y - win.h
-	if bottom < win.bottomClamp then y = y + (win.bottomClamp - bottom) end
-	if y > MIN_Y then y = MIN_Y end
-	return y
+-- The drop of the panel nearest to a window at l .. r (spans: Blizzard's only), 0 with none.
+local function NearestDrop(spans, l, r)
+	local best, away
+	for i = 1, #spans do
+		local s = spans[i]
+		local gap = math.max(0, s.l - r, l - s.r)
+		if away == nil or gap < away then best, away = s.drop, gap end
+	end
+	return best or 0
 end
 
--- spans: Blizzard's taken places { l, r }; wins: our open windows oldest first { w, h, xoff, yoff, bottomClamp,
+-- The window's y from the top of UIParent, at l: the slot's, lowered to the panel beside it.
+local function SlotY(win, screen, spans, l)
+	local y = screen.topOffset + win.yoff
+	local drop = NearestDrop(spans, l, l + win.w)
+	return ClampY(y - drop, win.h, win.bottomClamp, screen.top)
+end
+
+-- spans: Blizzard's taken places { l, r, drop (how much lower than its slot it stands, nil: none) }; wins: our open windows oldest first { w, h, xoff, yoff, bottomClamp,
 -- fixed = { l, r } (cannot move), opening = true (the one the player just opened, or one that showed covered since:
 -- it stays until a Blizzard panel opens) }; screen: { left, top, right, maxRight, spacing, topOffset } in UIParent
 -- units. Answers one result per window: { x, y, covered } (UIParent units, from its top left; covered: no free slot,
@@ -228,7 +260,7 @@ function Slots.Solve(spans, wins, screen)
 	end
 	local function Covered(taken, i, win)
 		local x = LeastCovered(taken, win, screen)
-		results[i] = { x = x + win.xoff, y = SlotY(win, screen), covered = true }
+		results[i] = { x = x + win.xoff, y = SlotY(win, screen, spans, x + win.xoff), covered = true }
 		taken[#taken + 1] = { l = x + win.xoff, r = x + win.xoff + win.w }
 	end
 	for _ = 1, #wins + 1 do
@@ -243,7 +275,7 @@ function Slots.Solve(spans, wins, screen)
 			else
 				local x = Fit(taken, win, screen)
 				if x then
-					results[i] = { x = x + win.xoff, y = SlotY(win, screen) }
+					results[i] = { x = x + win.xoff, y = SlotY(win, screen, spans, x + win.xoff) }
 					taken[#taken + 1] = { l = x + win.xoff, r = x + win.xoff + win.w }
 				elseif win.opening then
 					results[i] = { least = true }
@@ -398,7 +430,8 @@ local function Snapshot(out)
 		out[n + 2] = Round(Num(Read(frame, "GetLeft")))
 		out[n + 3] = Round(Num(Read(frame, "GetWidth")))
 		out[n + 4] = Round(Num(PanelAttr(frame, "extraWidth")))
-		n = n + 4
+		out[n + 5] = Round(Num(Read(frame, "GetTop")))
+		n = n + 5
 	end
 	out[n + 1], out[n + 2], out[n + 3] = full, Round(Num(UIParent:GetWidth())), Round(Num(UIParent:GetHeight()))
 	n = n + 3

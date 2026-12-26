@@ -31,6 +31,17 @@
 --     With no point spent (or no talent data) it returns the class's levelling tree and guessed = true.
 --     points: the points in that tab; tie: another tab has as many (the first of them is returned).
 --
+-- Only what can be had (0.99.527; the user, 2026-12-16: "..."):
+-- Data/EnchantReach.lua names the grants nobody can get today, by the raid they come from or "none"; Best leaves them out
+-- until Data/RaidLoot.lua opens the raid. Score still knows them (worn is worn).
+--
+-- The decided table (2026-12-17; the user, 2026-12-16: what guides say, checked against the best players' logs and the sim):
+-- at level 60 in PvE, Data/EnchantBest.lua names the best, budget and equal picks per class, talent tree and slot. Its
+-- best (or, out of reach, its first equal one, else its budget) tops Best's list, its equal ones (and a tank's threat
+-- pick) share that score, all just above every other candidate; Budget returns its budget pick. Score gives a worn
+-- pinned enchant the same number, so "Better enchant" follows the table. No row, below 60, PvP, or a raid open that the
+-- table did not know: the stat score alone, as before.
+--
 -- Scoring: each stat times the spec's weight (Data/EnchantRanks.lua's header has the rules). Healers weigh healing
 -- power with the sim's SpellPower weight and spell damage at 0; everyone else the other way round. Hit, crit and
 -- attack speed percents count the melee ones, or for a hunter the ranged ones. Flat weapon damage is DPS at an
@@ -70,6 +81,18 @@ local function WithinReach(enchant, level)
 	local skill = enchant.skill or NO_RECIPE
 	return skill >= NO_RECIPE or skill / 5 - 5 <= level
 end
+
+local function RaidOpen(name)
+	for _, raid in pairs(ns.Data and ns.Data.RaidLoot or {}) do
+		if type(raid) == "table" and raid.name == name then return raid.open == true end
+	end
+	return false
+end
+local function Obtainable(enchant)
+	local from = ns.Data and ns.Data.EnchantReach and ns.Data.EnchantReach[enchant.spell]
+	return from == nil or (from ~= "none" and RaidOpen(from))
+end
+EnchantRank.Obtainable = Obtainable
 
 -- proto Stat index -> weight name (4 HealingPower and 5 SpellDamage go by role, see StatWeight).
 local STAT_KEYS = {
@@ -189,6 +212,77 @@ end
 -- this enchant ID for the slot (an enchant we do not know: the caller must not claim anything is better).
 -- No level, reach or class filter: it is on the item already, however it got there (an enchanter's work bought
 -- below the recipe's reach level - the report of 2026-10-11, Armor +60 on a level 30 hunter's cloak).
+-- Every grant Best may advise for the slot, by enchant ID (the best-scoring grant of each ID): fits, level, reach,
+-- Obtainable and class. Scores are raw (not rounded), and may be 0.
+local function Candidates(data, code, spec, weights, level, mode, offHand, classFile)
+	local best = {}
+	for _, enchant in ipairs(data.enchants) do
+		if Fits(enchant, code) and (enchant.level or 0) <= level and WithinReach(enchant, level) and Obtainable(enchant) and (not enchant.class or enchant.class == classFile) then
+			local score = Score(enchant, spec, weights, level, mode, code, offHand, data.SPEED)
+			local seen = best[enchant.id]
+			if not seen or score > seen.score then
+				best[enchant.id] = {
+					id = enchant.id, name = enchant.name, score = score, text = enchant.text, spell = enchant.spell,
+					item = enchant.item, src = enchant.src, level = enchant.level or 0, skill = enchant.skill or NO_RECIPE,
+				}
+			end
+		end
+	end
+	return best
+end
+
+-- The decided table (Data/EnchantBest.lua: guides, what ranked raiders wear and the sim, per class, talent tree and
+-- slot) for a level 60 PvE ranking: the row for the slot, or nil. The table steps aside when a raid it did not know is
+-- open (Data/RaidLoot.lua), since its picks were made without that raid's enchants.
+local function TableRow(data, classFile, specIndex, code, offHand, level, mode)
+	local decided = ns.Data and ns.Data.EnchantBest
+	if not (decided and decided.best) or mode ~= "pve" or level < (decided.level or 60) then return nil end
+	local known = {}
+	for _, key in ipairs(decided.raids or {}) do known[key] = true end
+	for key, raid in pairs(ns.Data.RaidLoot or {}) do
+		if type(raid) == "table" and raid.open == true and not known[raid.key or key] then return nil end
+	end
+	local trees = decided.best[classFile]
+	local tree = trees and trees[specIndex or data.defaultSpec[classFile] or 1]
+	local row = tree and tree[offHand and "OHW" or code]
+	return row, decided.grants
+end
+
+-- What the table makes of the candidates: pinned (enchant ID -> 1 the table's best, 2 worth as much: its "same" and
+-- a tank's threat pick) and the budget ID; nil when the row has no pick that can be had here. The best is the row's
+-- best, else its first "same", else its budget, whichever is among the candidates (any grant of that enchant ID).
+local function TablePicks(row, grants, candidates)
+	local function ID(spell) local g = spell and spell ~= 0 and grants[spell] return g and candidates[g[1]] and g[1] or nil end
+	local order = { row[1] }
+	for _, spell in ipairs(row.same or {}) do order[#order + 1] = spell end
+	order[#order + 1] = row[2]
+	local top
+	for _, spell in ipairs(order) do top = top or ID(spell) end
+	if not top then return nil end
+	local pinned = { [top] = 1 }
+	for _, spell in ipairs(row.same or {}) do local id = ID(spell) if id and not pinned[id] then pinned[id] = 2 end end
+	local threat = ID(row.threat)
+	if threat and not pinned[threat] then pinned[threat] = 2 end
+	local budget = ID(row[2])
+	return pinned, budget ~= top and budget or nil
+end
+
+-- Raw scores -> Best's scale. With a table row the pinned ones share one score just above every other candidate
+-- (rounded), so a worn "same" or threat pick is never called worse than the best, and everything else is. The table's
+-- budget pick is worth at least 0.1, so it is listed even where the weights see nothing in it (resistance, run speed).
+local function Ranked(candidates, pinned, budget)
+	local ceiling = 0
+	for id, entry in pairs(candidates) do
+		entry.score = Round(entry.score)
+		if id == budget and entry.score < 0.1 then entry.score = 0.1 end
+		if entry.score > ceiling then ceiling = entry.score end
+	end
+	if pinned then
+		for id, pin in pairs(pinned) do candidates[id].score, candidates[id].pin = Round(ceiling + 0.1), pin end
+	end
+	return candidates
+end
+
 function EnchantRank.Score(enchantID, slotID, itemEquipLoc, classFile, specIndex, level, mode)
 	if not enchantID or enchantID == 0 then return nil end
 	local data, code, spec, modeName, lvl, weights, offHand = Context(slotID, itemEquipLoc, classFile, specIndex, level, mode)
@@ -200,7 +294,14 @@ function EnchantRank.Score(enchantID, slotID, itemEquipLoc, classFile, specIndex
 			if not best or score > best then best = score end
 		end
 	end
-	return best and Round(best) or nil
+	if not best then return nil end
+	local row, grants = TableRow(data, classFile, specIndex, code, offHand, lvl, modeName)
+	if row then
+		local candidates = Candidates(data, code, spec, weights, lvl, modeName, offHand, classFile)
+		local pinned, budget = TablePicks(row, grants, candidates)
+		if pinned and (pinned[enchantID] or enchantID == budget) then return Ranked(candidates, pinned, budget)[enchantID].score end
+	end
+	return Round(best)
 end
 
 function EnchantRank.Best(slotID, itemEquipLoc, classFile, specIndex, level, mode, limit)
@@ -209,46 +310,45 @@ function EnchantRank.Best(slotID, itemEquipLoc, classFile, specIndex, level, mod
 	data, code, spec, mode, level, weights, offHand = Context(slotID, itemEquipLoc, classFile, specIndex, level, mode)
 	if not data then return result end
 
-	local best = {}
-	for _, enchant in ipairs(data.enchants) do
-		if Fits(enchant, code) and (enchant.level or 0) <= level and WithinReach(enchant, level) and (not enchant.class or enchant.class == classFile) then
-			local score = Score(enchant, spec, weights, level, mode, code, offHand, data.SPEED)
-			local seen = best[enchant.id]
-			if score > 0 and (not seen or score > seen.score) then
-				best[enchant.id] = {
-					id = enchant.id, name = enchant.name, score = score, text = enchant.text, spell = enchant.spell,
-					item = enchant.item, src = enchant.src, level = enchant.level or 0, skill = enchant.skill or NO_RECIPE,
-				}
-			end
-		end
-	end
-	for _, entry in pairs(best) do
-		entry.score = Round(entry.score)
+	local candidates = Candidates(data, code, spec, weights, level, mode, offHand, classFile)
+	local row, grants = TableRow(data, classFile, specIndex, code, offHand, level, mode)
+	local pinned, budget
+	if row then pinned, budget = TablePicks(row, grants, candidates) end
+	for _, entry in pairs(Ranked(candidates, pinned, budget)) do
 		-- Worth nothing once rounded (Revelation's +1% spell crit at a hunter's 0.01): not advice, and as the only
 		-- entry it would mark a hunter's melee weapon "Missing enchant" with "Best: Revelation" (audit 2026-10-11).
 		if entry.score > 0 then result[#result + 1] = entry end
 	end
 	table.sort(result, function(a, b)
 		if a.score ~= b.score then return a.score > b.score end
+		if (a.pin or 3) ~= (b.pin or 3) then return (a.pin or 3) < (b.pin or 3) end
 		if a.level ~= b.level then return a.level < b.level end
 		return a.id < b.id
 	end)
-	-- An enchant worth under a fifth of the top one is not advice (Intellect for a hunter): leave it out.
+	-- An enchant worth under a fifth of the top one is not advice (Intellect for a hunter): leave it out. The table's
+	-- budget pick stays whatever it scores.
 	local floor = result[1] and result[1].score * MIN_SHARE or 0
 	for i = #result, 2, -1 do
-		if result[i].score < floor then table.remove(result, i) end
+		if result[i].score < floor and result[i].id ~= budget then table.remove(result, i) end
 	end
 	if limit and limit > 0 then
 		for i = #result, limit + 1, -1 do result[i] = nil end
 	end
+	-- A table row decides the budget pick too (none when the best one is cheap already).
+	if pinned then result.tableBudget = budget or false end
 	return result
 end
 
 -- The budget pick from a full Best() list: the cheapest enchant (lowest skill) worth at least half the top one's
--- score and clearly cheaper than it (BUDGET_GAP skill points or more); nil when there is none.
+-- score and clearly cheaper than it (BUDGET_GAP skill points or more); nil when there is none. With a table row
+-- (level 60, PvE) the table's budget pick, when the list holds it.
 function EnchantRank.Budget(list)
 	local top = list and list[1]
 	if not top then return nil end
+	if list.tableBudget ~= nil then
+		for i = 2, #list do if list[i].id == list.tableBudget then return list[i] end end
+		return nil
+	end
 	local pick
 	for i = 2, #list do
 		local entry = list[i]
